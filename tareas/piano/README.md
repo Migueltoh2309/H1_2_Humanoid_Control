@@ -449,3 +449,10 @@ Probado en el sim con 4 sillas, todas con cabeceo máx. 0.26°:
 - pies colgando 5 cm, banco 45 cm.
 
 Las sillas se generan con `sim/construir_escena.py --silla CADERA RODILLA PIES_ARRIBA --salida silla_x`.
+
+**En el robot real (2026-12-01).** Primera prueba con `--ganancia 0.5`: el control sostuvo el torso derecho.
+- El código se copia al PC del robot con `./scripts/instalar_en_robot.sh`, que lo deja en `~/MiTo_pruebas/pianista` y usa el python `/home/unitree/utec/manipulacion/.venv`.
+- Se corre por SSH, con `--iface eth0`.
+- Antes, `CheckMode` tiene que dar `''`. Ese día L2+R2 lo dejó en `'ai'`, y se liberó con `ReleaseMode()`.
+
+Cada corrida guarda `log.txt` y `resumen.json`. La matemática y el procedimiento están en `docs/espalda_recta_matematica.pdf`.

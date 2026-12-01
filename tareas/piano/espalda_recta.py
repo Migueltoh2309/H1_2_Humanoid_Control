@@ -64,8 +64,15 @@ TOBILLO = (4, 10)
 # =====================================================================================
 # 2. FUNCIONES
 # =====================================================================================
+ARCHIVO_LOG = None          # main lo abre: datos/espalda_recta/<fecha>/log.txt
+
+
 def log(*x):
-    print(time.strftime("%H:%M:%S"), *x, flush=True)
+    linea = " ".join([time.strftime("%H:%M:%S")] + [str(v) for v in x])
+    print(linea, flush=True)
+    if ARCHIVO_LOG is not None:
+        ARCHIVO_LOG.write(linea + "\n")
+        ARCHIVO_LOG.flush()
 
 
 # ---------------------------------------------------------------- lecturas
@@ -317,6 +324,7 @@ def fase4_mantener(ctx):
     if not auto:
         threading.Thread(target=lambda: (sys.stdin.readline(), fin.set()), daemon=True).start()
     cabeceos, t0 = [], time.monotonic()
+    ctx["cabeceos"] = cabeceos            # si se corta con Ctrl+C, el resumen guarda lo medido hasta ahí
     while not fin.is_set() and (not auto or time.monotonic() - t0 < ctx["segundos"]):
         s = ctx["cuerpo"].estado()
         if s["fase"] != "SENTADO":
@@ -383,8 +391,10 @@ def main():
         "cuerpo": None,                       # el control (proceso a 500 Hz que publica rt/lowcmd)
         "resumen": {"robot": bool(a.robot), "fecha": time.strftime("%Y-%m-%d %H:%M:%S")},
     }
+    global ARCHIVO_LOG
     salida = os.path.join(RAIZ, "datos", "espalda_recta", time.strftime("%Y%m%d_%H%M%S"))
     os.makedirs(salida, exist_ok=True)
+    ARCHIVO_LOG = open(os.path.join(salida, "log.txt"), "w")
     ok = False
     try:
         fase0_leer(ctx)
@@ -402,6 +412,11 @@ def main():
         if ctx["robot"] is not None:
             ctx["robot"].cerrar()
         ctx["resumen"]["escena"] = ctx["escena"]
+        c = np.array(ctx.get("cabeceos", []), float)
+        if len(c) and "cabeceo_max" not in ctx["resumen"]:
+            ctx["resumen"].update(cabeceo_medio=float(c.mean()), cabeceo_max=float(np.abs(c).max()),
+                                  fase4_segundos=0.2 * len(c), ok=None)
+            log(f"fase 4 cortada: {0.2 * len(c):.0f} s, cabeceo medio {c.mean():+.2f}, máx |{np.abs(c).max():.2f}| grados")
         with open(os.path.join(salida, "resumen.json"), "w") as f:
             json.dump(ctx["resumen"], f, indent=1, ensure_ascii=False, default=str)
         log(f"-> {salida}")

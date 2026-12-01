@@ -10,10 +10,13 @@
 AQUI="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$AQUI"
 MODO=${1:?"sim o robot"}; shift
-source scripts/entorno.sh > /dev/null 2>&1
-[ -f sim/escenas/piano.xml ] || python3 sim/construir_escena.py > /dev/null
+[ -f ../../h1_2_sim2real/entorno.sh ] && source scripts/entorno.sh > /dev/null 2>&1   # en el robot no hay
+VENV_ROBOT=/home/unitree/utec/manipulacion/.venv/bin/python      # en el robot: numpy, yaml, mujoco, SDK
+if [ -z "$PY" ] && [ -x "$VENV_ROBOT" ]; then PY=$VENV_ROBOT; fi
+PY=${PY:-python3}
+[ -f sim/escenas/piano.xml ] || $PY sim/construir_escena.py > /dev/null
 case "$MODO" in
-  sim)   exec python3 -u espalda_recta.py --sim "$@" ;;
-  robot) exec python3 -u espalda_recta.py --robot "$@" ;;
+  sim)   exec $PY -u espalda_recta.py --sim "$@" ;;
+  robot) exec $PY -u espalda_recta.py --robot "$@" ;;
   *)     echo "uso: $0 sim|robot [argumentos]"; exit 2 ;;
 esac
