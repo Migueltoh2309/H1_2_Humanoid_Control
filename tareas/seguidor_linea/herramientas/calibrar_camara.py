@@ -12,7 +12,7 @@ inclinacion sin cinta metrica".
         alabeo      = atan2(n . x_optico, -n . y_optico)
 
 Fuentes:
-  --sim                el simulador (/camera/depth/image_raw + camera_info)
+  --sim                el simulador: sim/robot_sim.py --profundidad (sin ROS) o el de ROS 2
   (por defecto)        la D435i en el PC2 (sudo, pyrealsense2)
 Promedia --n fotogramas. Escribe datos/calibracion.json y el trozo de config para
 copiar en config/seguidor.yaml. En el simulador la verdad es la del generador de
@@ -80,11 +80,15 @@ def main():
     ap.add_argument("--salida", default=os.path.join(AQUI, "..", "datos", "calibracion.json"))
     a = ap.parse_args()
     if a.sim:
-        from seguidor.fuentes import FuenteROS
-        f = FuenteROS(ir="/camera/depth/image_raw", info="/camera/depth/camera_info", verdad=False)
+        from seguidor.fuentes import FuenteSimMemoria, fuente_sim
+        f = fuente_sim(profundidad=True, ir="/camera/depth/image_raw", info="/camera/depth/camera_info",
+                       verdad=False)
+        sin_ros = isinstance(f, FuenteSimMemoria)   # sim/robot_sim.py --profundidad: la de la IR, como el robot
         def leer():
             fr = f.leer(3.0)
-            return None if fr is None else (fr.ir, fr.K)
+            if fr is None:
+                return None
+            return (fr.profundidad, fr.K_prof) if sin_ros else (fr.ir, fr.K)
     else:
         from seguidor.fuentes import FuenteRealSense
         f = FuenteRealSense(profundidad=True)

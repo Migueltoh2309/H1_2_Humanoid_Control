@@ -22,7 +22,7 @@ seguidor_linea/
 ├── sim/construir_pistas.py  genera sim/pistas/pista_nivel{1..4}.xml + .json (verdad de terreno)
 ├── scripts/                 sim_pista · tirada_sim · bateria_sim · ver_tarea · videos_hitos ·
 │                            instalar_en_robot · seguidor_robot
-├── tests/                   21 pruebas automáticas (sin robot, sin MuJoCo, sin ROS)
+├── tests/                   25 pruebas automáticas (sin robot, sin MuJoCo, sin ROS)
 ├── videos/                  los videos de los hitos (scripts/videos_hitos.sh; no se versiona)
 └── datos/                   tiradas (CSV + JSON + PNG), conjuntos de datos, calibración (no se versiona)
 ```
@@ -68,7 +68,7 @@ python3 herramientas/teleop.py --sim               # llevar el robot con el tecl
 python3 herramientas/grabar_dataset.py --sim --nivel 3
 python3 herramientas/evaluar_percepcion.py datos/dataset_n3_XXXX --video   # fijo vs adaptativo, verdad
 python3 herramientas/metricas.py datos/tiradas/nivel3_XXXX.csv --png       # sección 9 + verdad de terreno
-python3 -m pytest tests -q                         # 21 pruebas
+python3 -m pytest tests -q                         # 25 pruebas
 ```
 
 ### Videos de cada actividad del reto (sec. 8)
@@ -119,6 +119,11 @@ sudo -E PYTHONNOUSERSITE=1 ~/teleop_venv/bin/python herramientas/grabar_dataset.
 # Tiradas: a mitad de velocidad la primera de cada nivel
 ./scripts/seguidor_robot.sh --nivel 1 --escala 0.5
 ```
+
+Antes de pedir la palabra, el seguidor **lee la FSM** (`GetFsmId`; si no responde, `lee_fsm` de
+robotics40) y exige 201 o 204, y comprueba que el servicio `loco` acepta `SetVelocity(0, 0, 0)`.
+Cada orden se manda con `SetVelocity(..., duration = 1 s)` mirando su código de retorno (Move/StopMove
+del SDK lo tiran) y con un timeout de 0.3 s: con 2 órdenes seguidas rechazadas o sin respuesta → PARADA.
 
 Lo que hay que medir en el robot antes de fiarse de la config (todo marcado en `seguidor.yaml`):
 altura e inclinación de la cámara, `retardo_marcha` y `tau_marcha`, `factor_vx` (velocidad

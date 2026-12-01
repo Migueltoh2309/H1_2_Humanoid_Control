@@ -2,7 +2,9 @@
 La percepcion no sabe de cual viene (reto, sec. 5).
 
   FuenteRealSense  la D435i en el PC2 del robot (pyrealsense2, con sudo; sec. 7)
-  FuenteROS        el simulador: /camera/infra1/image_rect_raw (+ camera_info, depth)
+  FuenteSimMemoria el simulador SIN ROS (sim/robot_sim.py): memoria compartida, como
+                   pyrealsense2 en el PC2 (mismo PC, sin red)
+  FuenteROS        el simulador con ROS 2: /camera/infra1/image_rect_raw (+ camera_info, depth)
   FuenteDataset    un conjunto de datos grabado con herramientas/grabar_dataset.py
 
 Fotograma.t es el reloj MONOTONIC de este proceso al recibir el fotograma (el
@@ -61,6 +63,50 @@ class FuenteRealSense:
 
     def cerrar(self):
         self.pipe.stop()
+
+
+class FuenteSimMemoria:
+    """La D435 de sim/robot_sim.py. Da tambien la verdad de terreno de la pelvis (solo para
+    evaluar) y deja tapar la camara (hito 3)."""
+
+    def __init__(self, profundidad=False):
+        from .memoria_sim import MemoriaSim
+        self.mem = MemoriaSim()
+        self.profundidad = profundidad
+        self.seq = 0.0
+
+    def leer(self, timeout=1.0):
+        fin = time.monotonic() + timeout
+        while True:
+            r = self.mem.leer(self.seq)
+            if r is not None:
+                self.seq, t, ir, K, prof = r
+                if self.profundidad and prof is None:
+                    raise RuntimeError("el simulador no da profundidad: lanzalo con --profundidad")
+                return Fotograma(t, ir, K, int(self.seq), prof if self.profundidad else None,
+                                 K if self.profundidad else None)
+            if time.monotonic() >= fin:
+                return None
+            time.sleep(0.002)
+
+    def pose_verdad(self):
+        return self.mem.pose_verdad()
+
+    def tapar(self, si=True):
+        self.mem.tapar(si)
+
+    def cerrar(self):
+        self.mem.cerrar()
+
+
+def fuente_sim(profundidad=False, **ros):
+    """El simulador: SIN ROS si esta corriendo sim/robot_sim.py; si no, el de ROS 2."""
+    from .memoria_sim import MemoriaSim
+    if MemoriaSim.existe():
+        return FuenteSimMemoria(profundidad=profundidad)
+    if profundidad and "profundidad" not in ros:
+        ros["profundidad"] = "/camera/depth/image_raw"
+    return FuenteROS(**ros)
 
 
 class FuenteROS:

@@ -38,17 +38,36 @@ def main():
     pista = json.load(open(os.path.join(AQUI, "..", "sim", "pistas", f"pista_nivel{a.nivel}.json")))
     L = np.array(pista["linea"])[:, :2]
 
-    import rclpy
-    from geometry_msgs.msg import PoseStamped
-    rclpy.init()
-    nodo = rclpy.create_node("operador_sim")
     pose = {}
+    from seguidor.memoria_sim import MemoriaSim
+    if MemoriaSim.existe():                        # sim/robot_sim.py: la verdad, sin ROS
+        mem = MemoriaSim()
 
-    def al_verdad(m):
-        q = m.pose.orientation
-        pose["v"] = (m.pose.position.x, m.pose.position.y,
-                     math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)))
-    nodo.create_subscription(PoseStamped, "/sim/ground_truth/pelvis", al_verdad, 10)
+        def girar(timeout_sec=0.0):
+            p = mem.pose_verdad()
+            if p:
+                pose["v"] = p
+            if timeout_sec:
+                time.sleep(timeout_sec)
+        cerrar = mem.cerrar
+    else:
+        import rclpy
+        from geometry_msgs.msg import PoseStamped
+        rclpy.init()
+        nodo = rclpy.create_node("operador_sim")
+
+        def al_verdad(m):
+            q = m.pose.orientation
+            pose["v"] = (m.pose.position.x, m.pose.position.y,
+                         math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z)))
+        nodo.create_subscription(PoseStamped, "/sim/ground_truth/pelvis", al_verdad, 10)
+
+        def girar(timeout_sec=0.0):
+            rclpy.spin_once(nodo, timeout_sec=timeout_sec)
+
+        def cerrar():
+            nodo.destroy_node()
+            rclpy.shutdown()
     iniciar_dds(True)
     from unitree_sdk2py.h1.loco.h1_loco_client import LocoClient
     c = LocoClient()
@@ -60,17 +79,17 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: fin.__setitem__("v", True))
     t0 = time.monotonic()
     while "v" not in pose and time.monotonic() - t0 < 5.0:
-        rclpy.spin_once(nodo, timeout_sec=0.1)
+        girar(timeout_sec=0.1)
     if "v" not in pose:
         sys.exit("no llega /sim/ground_truth/pelvis (¿simulador arrancado?)")
     print(f"operador: nivel {a.nivel}, vx {a.vx} m/s (sigue la cinta real; no usa la camara)", flush=True)
     while time.monotonic() - t0 < a.espera and not fin["v"]:
-        rclpy.spin_once(nodo, timeout_sec=0.05)
+        girar(timeout_sec=0.05)
     i, t_imp = 0, 0.0
     try:
         while not fin["v"] and time.monotonic() - t0 < a.t_max:
             t = time.monotonic()
-            rclpy.spin_once(nodo, timeout_sec=0.0)
+            girar()
             x, y, yaw = pose["v"]
             # punto de la cinta mas cercano, buscando solo hacia delante (no salta a otro tramo)
             ventana = L[i:i + 200]
@@ -96,8 +115,7 @@ def main():
     finally:
         c.StopMove()
         print("operador: StopMove", flush=True)
-        nodo.destroy_node()
-        rclpy.shutdown()
+        cerrar()
         os._exit(0)
 
 

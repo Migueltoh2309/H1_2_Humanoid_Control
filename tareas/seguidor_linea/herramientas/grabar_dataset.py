@@ -50,8 +50,8 @@ def main():
     if not imu.esperar(5.0):
         sys.exit("No llega rt/lowstate")
     if a.sim:
-        from seguidor.fuentes import FuenteROS
-        f = FuenteROS(profundidad="/camera/depth/image_raw" if a.profundidad else None)
+        from seguidor.fuentes import fuente_sim
+        f = fuente_sim(profundidad=a.profundidad)      # sin ROS si corre sim/robot_sim.py
     else:
         from seguidor.fuentes import FuenteRealSense
         f = FuenteRealSense(emisor=a.emisor == "on", profundidad=a.profundidad)

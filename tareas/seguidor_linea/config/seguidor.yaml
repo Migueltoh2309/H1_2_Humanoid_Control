@@ -58,6 +58,11 @@ estimacion:
   retardo_marcha: 0.05   # s, Move -> empieza a moverse (escalon_vyaw.py)
   tau_marcha: 0.15       # s, constante de tiempo (escalon_vyaw.py)
   tau_deriva: 3.0        # s, media de la deriva de rumbo (giroscopo - giro esperado)
+  # Realineado de la pose con cada medida buena (corrige la deriva LATERAL de la estima: la
+  # marcha no siempre avanza hacia donde apunta). Sin el, a mitad de velocidad el estado
+  # quedaba 4.6 cm desplazado y el pie llegaba a 0.27 m de la linea (2026-11-09).
+  realinear: true
+  ganancia_realineado: 0.5
   esquina_confirmaciones: 3   # detecciones coherentes antes de creerse una esquina
   esquina_distancia_min: 0.45 # m: mas cerca, el tramo transversal sale recortado (zona ciega)
 
@@ -88,6 +93,12 @@ control:
 supervisor:
   hz: 20.0               # envio de Move (duration = 1 s: si el programa muere, para solo)
   palabra: SEGUIR        # hay que teclearla antes de andar (sec. 10)
+  # FSM en las que se deja andar (como cuadrado.py: 201 = marcha con L2+UP, 204 = motion).
+  # El SDK no puede cambiarla en el H1-2: Start/SetFsmId devuelven 0 y no hacen nada.
+  fsm_validas: [201, 204]
+  # Timeout de cada RPC de la marcha. El SDK lo aplica al envio y a la respuesta, asi que un
+  # RPC colgado bloquea el lazo hasta 2x esto (antes 10 s: el vigilante no corria entretanto).
+  rpc_timeout_s: 0.3
   frames_listo: 5        # fotogramas con confianza antes de arrancar
   perdida_max_m: 0.80    # m sin linea antes de parar (el hueco del nivel 3 es de 0.40)
   perdida_max_s: 8.0     # con la marcha real, buscando a ~0.1 m/s, 4 s eran solo 0.4 m: menos que el hueco + zona ciega
@@ -113,4 +124,7 @@ supervisor:
     tapada_std: 8.0
     tapada_s: 0.5        # s seguidos sin textura -> PARADA
     imu_s: 0.5           # sin rt/lowstate
+    # SetVelocity con codigo != 0 (rechazado o timeout) estas veces seguidas -> PARADA. El robot
+    # sigue con la ultima orden aceptada como mucho 1 s (duration) y para solo.
+    marcha_fallos_max: 2
     inclinacion_deg: 20.0

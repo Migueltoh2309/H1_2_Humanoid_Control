@@ -5,14 +5,14 @@ percepcion -> estimacion -> control -> supervisor (unico que llama a Move/StopMo
 
 EL MISMO PROGRAMA en el robot y en el simulador; solo cambian la fuente de imagen
 y el dominio DDS:
-    # simulador (h1_2_sim2real con una pista: scripts/sim_pista.sh 1)
+    # simulador SIN ROS (otra terminal: python3 sim/robot_sim.py --nivel 1)
     python3 seguidor.py --sim
     # robot real, EN EL PC2, con sudo (la camara) y el python de teleop_venv
     sudo -E PYTHONNOUSERSITE=1 ~/teleop_venv/bin/python seguidor.py --iface eth0
     # hito 3: simulacro (camara en vivo, ordenes calculadas y registradas, NO enviadas)
     python3 seguidor.py --sim --simulacro
 
-Seguridad (sec. 10): palabra de confirmacion antes de andar, topes de velocidad
+Seguridad (sec. 10): FSM 201/204 y servicio loco comprobados, palabra de confirmacion antes de andar, topes de velocidad
 del config (con --escala 0.5 en las primeras tiradas), vigilante (camara sin
 fotogramas o tapada, IMU, inclinacion > 20 grados, motores, excepcion, Ctrl+C) y StopMove al salir.
 L2 + B en el mando sigue siendo la parada de emergencia del robot real.
@@ -75,8 +75,9 @@ def main():
     if not imu.esperar(5.0):
         sys.exit("No llega rt/lowstate (¿simulador / robot encendido? ¿interfaz?)")
     if a.sim:
-        from seguidor.fuentes import FuenteROS
-        fuente = FuenteROS()
+        from seguidor.fuentes import fuente_sim
+        fuente = fuente_sim()            # sin ROS (sim/robot_sim.py) si esta; si no, ROS 2
+        print(f"camara del simulador: {type(fuente).__name__}")
     else:
         from seguidor.fuentes import FuenteRealSense
         fuente = FuenteRealSense(emisor=a.emisor == "on")
@@ -116,6 +117,18 @@ def main():
     modo = "SIMULACRO (no se manda Move)" if a.simulacro else ("SIMULADOR" if a.sim else "ROBOT REAL")
     c = cfg["control"]
     print(f"modo: {modo} · topes vx {c['vx_max'] * c['escala']:.2f} m/s, vyaw {c['vyaw_max'] * c['escala']:.2f} rad/s")
+    # la marcha ANTES de la palabra: comprobar que el robot puede andar sin mover nada
+    marcha = Marcha(simulacro=a.simulacro, timeout=s.get("rpc_timeout_s", 0.3), iface=a.iface)
+    if not a.simulacro:
+        fsm, origen = marcha.fsm()
+        validas = tuple(s.get("fsm_validas", (201, 204)))
+        if fsm is None:
+            salir(f"No se puede leer la FSM ({origen}): no se mueve nada.")
+        if fsm not in validas:
+            salir(f"FSM {fsm} ({origen}): hace falta {validas} (L2+UP en el mando). No se mueve nada.")
+        if not marcha.parar():       # SetVelocity(0, 0, 0): ¿acepta ordenes el servicio loco?
+            salir(f"La marcha no acepta ordenes ({marcha.ultimo_error}). No se mueve nada.")
+        print(f"FSM {fsm} ({origen}) · servicio loco responde")
     if not a.simulacro and not a.sin_confirmacion:
         print("=" * 66 + "\n  ESTO MUEVE EL ROBOT. FSM 201, nadie en la pista, L2 + B a mano.\n" + "=" * 66)
         try:
@@ -124,7 +137,6 @@ def main():
             palabra = ""
         if palabra != s["palabra"]:
             salir("No confirmado: no se mueve nada.")
-    marcha = Marcha(simulacro=a.simulacro)
     reg = Registro(a.registro, f"nivel{a.nivel}", {"nivel": a.nivel, "modo": modo, "config": cfg,
                                                      "ref_roll": ref_r, "ref_pitch": ref_p})
 
@@ -163,10 +175,14 @@ def main():
             objetivo = est.punto_a_distancia(ctl.mirada())
             o_ctl = ctl.calcular(e, objetivo, dt)
             salud = {"t_camara": t_cam, "t_textura": t_textura, "t_imu": u.t, "roll": u.roll, "pitch": u.pitch,
-                     "motores_ok": u.motores_ok, "excepcion": excepcion}
+                     "motores_ok": u.motores_ok, "excepcion": excepcion,
+                     "marcha_fallos": marcha.fallos_seguidos, "marcha_error": marcha.ultimo_error}
             o = sup.paso(t, e, medida_buena, o_ctl, salud)
-            marcha.aplicar(o)
-            aplicada = Orden() if o.parar else o
+            codigo = marcha.aplicar(o)
+            if codigo == 0:
+                aplicada = Orden() if o.parar else o
+            # si no, el robot sigue con la ultima orden aceptada (como mucho 1 s): la estimacion
+            # tambien; el vigilante para tras marcha_fallos_max fallos seguidos
             if o.parar:
                 ctl.reiniciar()
             gt = fuente.pose_verdad() if hasattr(fuente, "pose_verdad") else None
@@ -184,7 +200,7 @@ def main():
                      sin_linea_m=e.sin_linea_m if math.isfinite(e.sin_linea_m) else None,
                      recorrido=e.recorrido, yaw=e.yaw, roll=u.roll, pitch=u.pitch,
                      obj_x=objetivo[0] if objetivo else None, obj_y=objetivo[1] if objetivo else None,
-                     vx=o.vx, vy=o.vy, vyaw=o.vyaw, parar=o.parar, edad_camara=t - t_cam,
+                     vx=o.vx, vy=o.vy, vyaw=o.vyaw, parar=o.parar, marcha_ret=codigo, edad_camara=t - t_cam,
                      gt_x=gt[0] if gt else None, gt_y=gt[1] if gt else None, gt_yaw=gt[2] if gt else None)
             if marcadores is not None:
                 marcadores.publicar(med_ciclo or medida, est.puntos_robot(), objetivo, sup.estado, o, e.confianza,
@@ -201,7 +217,9 @@ def main():
         print(f"EXCEPCION: {ex}")
         raise
     finally:
-        marcha.parar()
+        if not marcha.parar():
+            print(f"\n¡ATENCION! StopMove sin confirmar ({marcha.ultimo_error}): el robot para solo en 1 s; "
+                  "si no, L2 + B")
         motivo = sup.motivo if sup.estado in (FIN, PARADA) else (excepcion or "salida")
         r = reg.cerrar(sup.eventos, f"{sup.estado}: {motivo}", cfg["estimacion"]["confianza_min"])
         print(f"\nFIN: {sup.estado} ({motivo}). Registro: {reg.base}.csv / .json")

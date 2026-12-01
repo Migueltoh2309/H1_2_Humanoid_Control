@@ -58,6 +58,12 @@ class Estimador:
         self.tau_deriva = e.get("tau_deriva", 3.0)
         self.esquina_n = e.get("esquina_confirmaciones", 3)
         self.esquina_min_d = e.get("esquina_distancia_min", 0.45)
+        # realineado (2026-11-09): la estima de la pose supone que el robot avanza hacia donde
+        # apunta. A 0.14 m/s la marcha avanza 6 grados de lado ("cangrejo") y la memoria de la
+        # linea quedaba desplazada: 4.6 cm de sesgo en el estado con la medida a 1.6 cm.
+        self.realinear = e.get("realinear", False)
+        self.k_realinear = e.get("ganancia_realineado", 0.5)
+        self.correccion_lateral = 0.0       # lo corregido en total (registro / pruebas)
         self.sesgo_yaw = 0.0
         self.celda = 0.02
         self.t = None
@@ -127,6 +133,8 @@ class Estimador:
         if medida is not None and medida.valida and medida.confianza >= self.conf_min and len(medida.puntos):
             self.ultima = medida
             Q = self.a_fijo(medida.puntos)
+            if self.realinear and self.mem:
+                Q = self._realinear(medida.puntos, Q)
             for (qx, qy) in Q:
                 self.mem[(int(qx // self.celda), int(qy // self.celda))] = (qx, qy, t)
             self.t_buena, self.rec_buena = t, self.recorrido
@@ -141,6 +149,42 @@ class Estimador:
             self._recordar_esquina(medida)
         self._podar()
         return self._estado(t)
+
+    def _realinear(self, P, Q):
+        """Corrige la deriva LATERAL de la pose con la medida: los puntos nuevos (Q, marco fijo)
+        se comparan con los recordados en la zona que se solapa; la mediana de la separacion
+        perpendicular a la linea es lo que se ha desviado la estima desde que se vieron. Se
+        corrige la pose (con ganancia, contra el ruido) y se quitan de la memoria los puntos
+        viejos de la zona recien medida (si no, quedan dos copias paralelas de la linea).
+        Solo lateral: a lo largo de una recta el avance no se observa."""
+        sel = (P[:, 0] > 0.35) & (P[:, 0] < 1.6)
+        if sel.sum() < 8:
+            return Q
+        M = np.array([(v[0], v[1]) for v in self.mem.values()])
+        Qs = Q[sel]
+        d2 = ((Qs[:, None, :] - M[None, :, :]) ** 2).sum(-1)
+        j = d2.argmin(1)
+        ok = d2[np.arange(len(Qs)), j] < 0.15 ** 2
+        if ok.sum() < 8:
+            return Q
+        # direccion local de la linea medida (componente principal) y su normal
+        D = Qs - Qs.mean(0)
+        u = np.linalg.svd(D, full_matrices=False)[2][0]
+        n = np.array([-u[1], u[0]])
+        r = float(np.median((Qs[ok] - M[j[ok]]) @ n))
+        corr = self.k_realinear * r
+        self.x -= corr * n[0]
+        self.y -= corr * n[1]
+        self.correccion_lateral += corr
+        Q = self.a_fijo(P)
+        # fuera lo viejo de la franja recien vista (en el marco del robot, el mismo intervalo x)
+        x0, x1 = P[:, 0].min(), P[:, 0].max()
+        Pm = self.a_robot(M)
+        claves = list(self.mem.keys())
+        for k, (px, py) in zip(claves, Pm):
+            if x0 <= px <= x1:
+                del self.mem[k]
+        return Q
 
     def _recordar_esquina(self, medida):
         """Esquina confirmada: n_min detecciones que coinciden (+-20 cm), posicion

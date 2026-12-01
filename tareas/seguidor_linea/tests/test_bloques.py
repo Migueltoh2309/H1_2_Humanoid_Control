@@ -233,3 +233,61 @@ def test_escalon_vyaw_retardo_sin_sesgo():
     w = resp(0.25, 0.2, 0.75) + 0.05 * np.sin(2 * np.pi * 1.25 * t) + 0.01 * rng.standard_normal(len(t))
     T, tau, K = E.ajustar(t, E.media_centrada(t, w, 0.8), 0.3, 0.8, 4.0)
     assert T == pytest.approx(0.25, abs=0.03) and tau == pytest.approx(0.2, abs=0.04) and K == pytest.approx(0.75, abs=0.03)
+
+
+# ------------------------------------------------------------------ marcha (RPC de LocoClient)
+class _ClienteFalso:
+    """Imita LocoClient: SetVelocity devuelve el codigo del RPC; _Call da la FSM."""
+    def __init__(self, codigos=(), fsm=201, fsm_code=0):
+        self.codigos, self.llamadas = list(codigos), []
+        self.fsm, self.fsm_code = fsm, fsm_code
+
+    def SetVelocity(self, vx, vy, w, d):
+        self.llamadas.append((vx, vy, w, d))
+        return self.codigos.pop(0) if self.codigos else 0
+
+    def _Call(self, api, par):
+        import json
+        return self.fsm_code, (json.dumps({"data": self.fsm}) if self.fsm_code == 0 else None)
+
+
+def _marcha(cliente):
+    from seguidor.robot_io import Marcha
+    m = Marcha(simulacro=True)
+    m.simulacro, m.cliente = False, cliente
+    return m
+
+
+def test_marcha_cuenta_fallos_y_duration_1s():
+    c = _ClienteFalso([0, 3104, 7301, 0])
+    m = _marcha(c)
+    assert m.aplicar(Orden(0.2, 0.0, 0.1)) == 0 and m.fallos_seguidos == 0
+    assert m.aplicar(Orden(0.2)) == 3104 and m.fallos_seguidos == 1 and "timeout" in m.ultimo_error
+    assert m.aplicar(Orden(parar=True)) == 7301 and m.fallos_seguidos == 2
+    assert m.aplicar(Orden(0.2)) == 0 and m.fallos_seguidos == 0
+    assert all(ll[3] == 1.0 for ll in c.llamadas)              # duration = 1 s siempre
+    assert c.llamadas[2][:3] == (0.0, 0.0, 0.0)               # parar = velocidad cero
+    assert m.n_move == 2
+
+
+def test_marcha_parar_reintenta():
+    m = _marcha(_ClienteFalso([3104, 3104, 3104]))
+    assert not m.parar()
+    m = _marcha(_ClienteFalso([3104, 0]))
+    assert m.parar()
+
+
+def test_leer_fsm(monkeypatch):
+    from seguidor import robot_io
+    monkeypatch.setattr(robot_io, "LEE_FSM", "/no/existe")
+    assert robot_io.leer_fsm(_ClienteFalso(fsm=201)) == (201, "GetFsmId")
+    f, err = robot_io.leer_fsm(_ClienteFalso(fsm_code=3104))
+    assert f is None and "3104" in err
+
+
+def test_vigilante_marcha_rechazada(cfg):
+    est = EstadoLinea(t=0, valida=True, confianza=0.9)
+    s = _sup(cfg)
+    assert not s.paso(1.0, est, True, Orden(0.2), _salud(1.0, marcha_fallos=1)).parar   # uno se tolera
+    o = s.paso(1.05, est, True, Orden(0.2), _salud(1.05, marcha_fallos=2, marcha_error="SetVelocity ret=3104"))
+    assert o.parar and s.estado == PARADA and "marcha" in s.motivo

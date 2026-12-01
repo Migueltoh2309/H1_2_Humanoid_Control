@@ -13,7 +13,7 @@ COLUMNAS = ["t", "estado", "motivo",
             "med_valida", "med_desp", "med_ang", "med_curv", "med_conf", "med_barra", "med_esquina", "med_ms",
             "est_valida", "est_desp", "est_ang", "est_curv", "est_conf", "est_barra", "est_esquina",
             "sin_linea_m", "recorrido", "yaw", "roll", "pitch", "obj_x", "obj_y",
-            "vx", "vy", "vyaw", "parar", "edad_camara", "gt_x", "gt_y", "gt_yaw"]
+            "vx", "vy", "vyaw", "parar", "marcha_ret", "edad_camara", "gt_x", "gt_y", "gt_yaw"]
 
 
 def _f(v, n=4):

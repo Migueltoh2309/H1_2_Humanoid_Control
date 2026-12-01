@@ -55,6 +55,8 @@ class Supervisor:
             return f"camara tapada (imagen sin textura {t - salud['t_textura']:.2f} s)"
         if t - salud.get("t_imu", t) > v["imu_s"]:
             return f"rt/lowstate sin datos {t - salud['t_imu']:.2f} s"
+        if salud.get("marcha_fallos", 0) >= v.get("marcha_fallos_max", 2):
+            return f"la marcha no acepta ordenes ({salud['marcha_fallos']} seguidas: {salud.get('marcha_error', '')})"
         if not salud.get("motores_ok", True):
             return "motor en fallo"
         lim = math.radians(v["inclinacion_deg"])

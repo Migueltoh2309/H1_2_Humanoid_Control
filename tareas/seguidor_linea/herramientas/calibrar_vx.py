@@ -43,7 +43,18 @@ def main():
     c.SetTimeout(5.0)
     c.Init()
     gt = {}
-    if a.sim:
+    from seguidor.memoria_sim import MemoriaSim
+    if a.sim and MemoriaSim.existe():               # sim/robot_sim.py: la verdad, sin ROS
+        mem = MemoriaSim()
+        def _gt():
+            while True:
+                p = mem.pose_verdad()
+                if p:
+                    gt["p"] = p[:2]
+                time.sleep(0.01)
+        threading.Thread(target=_gt, daemon=True).start()
+        time.sleep(0.5)
+    elif a.sim:
         import rclpy
         from geometry_msgs.msg import PoseStamped
         rclpy.init()
