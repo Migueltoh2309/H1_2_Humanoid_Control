@@ -55,7 +55,8 @@ class SimNode(Node):
         dp = self.declare_parameter
         dp("escena", "faja")
         dp("modelo", "")              # ruta a un MJCF; si se da, manda sobre `escena`
-        dp("banda", False)            # cinta elastica enganchada al arrancar (solo base flotante)
+        dp("arnes", False)            # arranca colgado del arnes de grua (solo base flotante)
+        dp("banda", False)            # nombre antiguo de `arnes`
         # marcha cinematica: la base sigue LocoClient.Move como solido rigido (no camina). Solo base flotante.
         dp("marcha", "ninguna")       # ninguna | cinematica | politica (unitree_rl_gym, camina de verdad)
         dp("marcha_retardo", 0.30)    # s   (SUPUESTOS hasta medirlos en el robot, reto 6.3)
@@ -103,7 +104,7 @@ class SimNode(Node):
         elif g("marcha") not in ("ninguna", "politica"):
             raise RuntimeError(f"marcha:={g('marcha')}: ninguna | cinematica | politica")
         self.sim = RobotSimulado(modelo, g("modo_robot"), g("keyframe"), grasp_assist=g("grasp_assist"),
-                                 banda=g("banda"), marcha=marcha, politica=g("marcha") == "politica",
+                                 banda=g("arnes") or g("banda"), marcha=marcha, politica=g("marcha") == "politica",
                                  log=lambda s: log.info(s))
         nq = self.sim.model.nq
         log.info(f"modo_robot={g('modo_robot')} · fisica {1 / self.sim.dt:.0f} Hz · "
@@ -120,8 +121,8 @@ class SimNode(Node):
                      f"z {m_['z_mm']} mm). Servicio loco en FSM {g('fsm_inicial')}")
         elif self.sim.flotante:
             log.info("BASE FLOTANTE: gravedad, contactos y piernas activas. TF world -> pelvis = verdad de "
-                     f"terreno. Cinta elastica {'ENGANCHADA' if self.sim.banda else 'suelta'} "
-                     "(viewer: 7 sube, 8 baja, 9 engancha/suelta)")
+                     f"terreno. {self.sim.arnes.resumen()}. "
+                     "Viewer: 7 sube, 8 baja (mantener pulsada), 9 engancha, 6 quita el arnes")
 
         # ---------------- memoria compartida y procesos hijos
         self.nombre_shm = f"h12_s2r_{os.getpid()}"
@@ -245,6 +246,14 @@ class SimNode(Node):
             if self.viewer is not None and tick % k_view == 0:
                 if self.viewer.is_running():
                     with sim.cerrojo:
+                        if sim.arnes is not None:      # polea, cable y correas + estado en pantalla
+                            scn = self.viewer.user_scn
+                            scn.ngeom = 0
+                            sim.arnes.dibujar(scn)
+                            if hasattr(self.viewer, "set_texts"):
+                                self.viewer.set_texts((None, sim.arnes.mj.mjtGridPos.mjGRID_TOPRIGHT,
+                                                       sim.arnes.resumen(),
+                                                       "7 sube  8 baja  9 engancha  6 quita"))
                         self.viewer.sync()
                 else:
                     self.viewer = None

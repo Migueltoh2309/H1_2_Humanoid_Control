@@ -18,3 +18,11 @@ log/
 # Tareas: datos de tiradas, conjuntos de datos y calibración (no se versionan)
 tareas/*/datos/
 tareas/**/.pytest_cache/
+
+# Tareas: material de Robotics40 (terceros), videos y resultados de campañas
+tareas/**/*.pdf
+!tareas/piano/docs/*.pdf
+tareas/*/videos/
+tareas/*/resultados/
+MUJOCO_LOG.TXT
+h1_2_sim2real/mjmodel.xml

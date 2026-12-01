@@ -4,7 +4,7 @@
     ros2 launch h1_2_sim2real sim.launch.py use_viewer:=false visor:=true
     ros2 launch h1_2_sim2real sim.launch.py keyframe:=mandarina_moving grasp_assist:=true
     ros2 launch h1_2_sim2real sim.launch.py escena:=suelo            # de pie en el suelo, fisica completa
-    ros2 launch h1_2_sim2real sim.launch.py escena:=suelo banda:=true # colgado de la cinta (para lowcmd)
+    ros2 launch h1_2_sim2real sim.launch.py escena:=suelo arnes:=true # colgado del arnes (para lowcmd)
 
 visor:=true abre RViz con /sim/joint_states (verdad de terreno): sirve para ver el
 robot cuando se le manda con scripts del SDK sin el puente (p.ej. los de Codigos).
@@ -28,7 +28,8 @@ def generate_launch_description():
     args = [
         DeclareLaunchArgument("escena", default_value="faja",
                               description="faja (base soldada, mesa+faja) | suelo (de pie en el suelo, base flotante)"),
-        DeclareLaunchArgument("banda", default_value="false", description="cinta elastica enganchada (escena suelo)"),
+        DeclareLaunchArgument("arnes", default_value="false", description="arranca colgado del arnes de grua (escena suelo)"),
+        DeclareLaunchArgument("banda", default_value="false", description="nombre antiguo de arnes"),
         DeclareLaunchArgument("modelo", default_value="", description="ruta a un MJCF (manda sobre escena)"),
         DeclareLaunchArgument("marcha", default_value="ninguna",
                               description="ninguna | cinematica (base rigida sigue Move) | politica (camina con la politica de unitree_rl_gym)"),
@@ -48,6 +49,7 @@ def generate_launch_description():
     ]
     sim = Node(package="h1_2_sim2real", executable="sim", name="h1_2_sim", output="screen", parameters=[{
         "escena": LC("escena"),
+        "arnes": ParameterValue(LC("arnes"), value_type=bool),
         "banda": ParameterValue(LC("banda"), value_type=bool),
         "modelo": LC("modelo"),
         "marcha": LC("marcha"),

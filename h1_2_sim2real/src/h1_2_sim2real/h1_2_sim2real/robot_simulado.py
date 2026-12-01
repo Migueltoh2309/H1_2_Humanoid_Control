@@ -33,6 +33,7 @@ import time
 import mujoco
 import numpy as np
 
+from .arnes import Arnes, PASO_TECLA
 from .comun import J, modbus_mini
 
 MARCA_INTERNO = 0x51A     # reserve[0] de los rt/lowcmd del control interno simulado
@@ -50,7 +51,6 @@ KD_PIERNA_PIE = [6, 8, 8, 10, 12, 8] * 2
 # Cinta elastica (como unitree_mujoco): muelle-amortiguador de torso_link a un
 # punto fijo por encima. Solo tira (es una cuerda). Teclas del viewer:
 # 7 sube (acorta la cuerda), 8 baja, 9 engancha / suelta.
-BANDA_K, BANDA_C, BANDA_PASO = 5000.0, 800.0, 0.05
 
 
 def _quat_mul(a, b):
@@ -212,6 +212,16 @@ class ManoSim:
     # 15 N en el pulgar (hoja de datos RH56); la rotacion del pulgar, la del MJCF.
     PAR_MAX = [10.0 * 0.055] * 4 + [15.0 * 0.055, 0.6]
     TACTIL_POR_N = 150.0
+    # RH56DFTP oficial (h1_2_scenes/scripts/build_manos_rh56.py), en el orden de los registros:
+    # [menique, anular, medio, indice, flexion del pulgar, rotacion del pulgar]
+    DOF_RH56 = [("little_1_joint", 1.517), ("ring_1_joint", 1.517), ("middle_1_joint", 1.517),
+                ("index_1_joint", 1.517), ("thumb_1_joint", 0.624), ("thumb_swing_joint", 1.2)]
+
+    def _a_rad(self, k, a):
+        return (1.0 - min(max(a, 0), 1000) / 1000.0) * self.dof[k][1]
+
+    def _a_angulo(self, k, q):
+        return int(round(1000.0 * (1.0 - min(max(q / self.dof[k][1], 0.0), 1.0))))
     # grupos de registros de solo lectura que la mano sirve por separado
     GRUPOS = [(J.ANGLE_ACT, 6), (J.FORCE_ACT, 6), (J.CURRENT, 6), (J.ERR, 3), (J.STATUS, 3), (J.TEMP, 3)]
 
@@ -219,13 +229,18 @@ class ManoSim:
         self.sim, self.lado = sim, lado
         pre = J.PREFIJO[lado]
         m = sim.model
-        self.act = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, pre + j) for j, _ in J.DOF_MANO]
-        self.qadr = [int(m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, pre + j)])
-                     for j, _ in J.DOF_MANO]
-        self.vadr = [int(m.jnt_dofadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, pre + j)])
-                     for j, _ in J.DOF_MANO]
+        # mano del modelo: la RH56DFTP oficial ({left,right}_index_1_joint...) o la de
+        # h1_2_description (L_/R_ *_proximal_joint). Registro -> rad igual en las dos:
+        # q = (1 - a/1000) * maximo, con el maximo de cada mano.
+        ancho = "left" if lado == "izq" else "right"
+        self.rh56 = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, f"{ancho}_index_1_joint") >= 0
+        self.dof = [(f"{ancho}_{j}", q) for j, q in self.DOF_RH56] if self.rh56 else \
+            [(pre + j, q) for j, q in J.DOF_MANO]
+        self.act = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_ACTUATOR, j) for j, _ in self.dof]
+        self.qadr = [int(m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, j)]) for j, _ in self.dof]
+        self.vadr = [int(m.jnt_dofadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, j)]) for j, _ in self.dof]
         if min(self.act) < 0:
-            raise RuntimeError(f"el modelo no tiene la mano {lado} ({pre}*_proximal_joint)")
+            raise RuntimeError(f"el modelo no tiene la mano {lado} ({pre}*_proximal_joint ni {ancho}_*_1_joint)")
         self.par_max = [max(float(m.actuator_forcerange[a][1]), p) for a, p in zip(self.act, self.PAR_MAX)]
         self.regs = {}
         self.objetivo = [1000.0] * 6         # abierta
@@ -252,20 +267,30 @@ class ManoSim:
             self.zonas.append((dire, n))
             if b >= 0:
                 self.cuerpo_zonas.setdefault(b, []).append((len(self.zonas) - 1, peso))
-        for k, dedo in enumerate(("pinky", "ring", "middle", "index")):
+        ancho = "left" if self.lado == "izq" else "right"
+        if self.rh56:
+            a = f"{ancho}_"
+            dedos = [(f"{a}{d}_2", f"{a}{d}_1") for d in ("little", "ring", "middle", "index")]
+            pulgar = (f"{a}thumb_3", f"{a}thumb_2", f"{a}thumb_1")
+        else:
+            dedos = [(f"{pre}{d}_intermediate", f"{pre}{d}_proximal") for d in ("pinky", "ring", "middle", "index")]
+            pulgar = (f"{pre}thumb_distal", f"{pre}thumb_intermediate", f"{pre}thumb_proximal")
+        for k, (distal, proximal) in enumerate(dedos):
             base = J.TACTIL_DEDOS[k]
-            zona(base, 9, f"{pre}{dedo}_intermediate", 0.3)          # punta
-            zona(base + 18, 96, f"{pre}{dedo}_intermediate")         # yema
-            zona(base + 210, 80, f"{pre}{dedo}_proximal")            # falange proximal
-        zona(J.TACTIL_PULGAR, 9, f"{pre}thumb_distal", 0.3)          # punta
-        zona(J.TACTIL_PULGAR + 18, 96, f"{pre}thumb_distal")         # yema
-        zona(J.TACTIL_PULGAR + 210, 9, f"{pre}thumb_intermediate")   # medio
-        zona(J.TACTIL_PULGAR + 228, 96, f"{pre}thumb_proximal")      # base
-        zona(J.TACTIL_PALMA, 112, ("left" if self.lado == "izq" else "right") + "_wrist_yaw_link")
+            zona(base, 9, distal, 0.3)                               # punta
+            zona(base + 18, 96, distal)                              # yema
+            zona(base + 210, 80, proximal)                           # falange proximal
+        zona(J.TACTIL_PULGAR, 9, pulgar[0], 0.3)                     # punta
+        zona(J.TACTIL_PULGAR + 18, 96, pulgar[0])                    # yema
+        zona(J.TACTIL_PULGAR + 210, 9, pulgar[1])                    # medio
+        zona(J.TACTIL_PULGAR + 228, 96, pulgar[2])                   # base
+        zona(J.TACTIL_PALMA, 112, f"{ancho}_hand_base_link" if self.rh56 else f"{ancho}_wrist_yaw_link")
         # cuerpos de la propia mano: su contacto entre si no cuenta
         self.cuerpos_mano = set(self.cuerpo_zonas)
+        piezas = ("hand_base", "thumb", "index", "middle", "ring", "little")
         for b in range(m.nbody):
-            if (mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, b) or "").startswith(pre):
+            n = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, b) or ""
+            if n.startswith(pre) or (self.rh56 and n.startswith(f"{ancho}_") and any(x in n for x in piezas)):
                 self.cuerpos_mano.add(b)
 
     def _escribir_bloque(self, d, vals):
@@ -300,7 +325,7 @@ class ManoSim:
         """STATUS de un dedo: 0 abriendo, 1 cerrando, 2 en posicion, 3 parado por fuerza."""
         if abs(self.objetivo[k] - self.actual[k]) > 1.0:
             return 1 if self.objetivo[k] < self.actual[k] else 0
-        medido = J.rad_a_angulo(k, float(self.sim.data.qpos[self.qadr[k]]))
+        medido = self._a_angulo(k, float(self.sim.data.qpos[self.qadr[k]]))
         if abs(medido - self.objetivo[k]) <= 15:
             return 2
         par = abs(float(self.sim.data.actuator_force[self.act[k]]))
@@ -322,7 +347,7 @@ class ManoSim:
             for a in range(d, d + n):
                 if J.ANGLE_ACT <= a < J.ANGLE_ACT + 6:
                     k = a - J.ANGLE_ACT
-                    out.append(J.rad_a_angulo(k, float(self.sim.data.qpos[self.qadr[k]])))
+                    out.append(self._a_angulo(k, float(self.sim.data.qpos[self.qadr[k]])))
                 elif J.FORCE_ACT <= a < J.FORCE_ACT + 6:
                     k = a - J.FORCE_ACT
                     f = abs(float(self.sim.data.actuator_force[self.act[k]])) / self.BRAZO_PALANCA
@@ -363,7 +388,7 @@ class ManoSim:
                 vel = max(1, self.regs.get(J.SPEED_SET + k, 1000)) / 1000.0 * 1000.0 / self.T_RECORRIDO
                 d = self.objetivo[k] - self.actual[k]
                 self.actual[k] += max(-vel * dt, min(vel * dt, d))
-                self.sim.data.ctrl[self.act[k]] = J.angulo_a_rad(k, self.actual[k])
+                self.sim.data.ctrl[self.act[k]] = self._a_rad(k, self.actual[k])
 
 
 class RobotSimulado:
@@ -433,11 +458,10 @@ class RobotSimulado:
         self.s_acc = sensor("imu-linear-acceleration")
 
         self.torso = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "torso_link")
-        self.banda = bool(banda)
-        self.banda_ancla = self.data.xipos[self.torso] + np.array([0.0, 0.0, 1.0])
-        self.banda_largo = 1.0 - (0.30 if banda else 0.0)      # colgado: los pies ~10 cm sobre el suelo
-        self._vel6 = np.zeros(6)
-        self._banda_f = None
+        # arnes de grua (como el del laboratorio); banda=True: arranca colgado, pies ~10 cm arriba
+        self.arnes = Arnes(mujoco, m, self.data) if self.flotante else None
+        if self.arnes is not None and banda:
+            self.arnes.colgar(subir=0.10)
 
         # marcha cinematica (dict de parametros de MarchaCinematica, o None)
         self.marcha = MarchaCinematica(self, **marcha) if (marcha is not None and self.flotante) else None
@@ -445,7 +469,8 @@ class RobotSimulado:
         if politica and not self.flotante:
             log("marcha:=politica necesita base flotante (escena suelo o una pista): se ignora")
         if self.marcha is not None or self.politica is not None:
-            self.banda = False
+            if self.arnes is not None:
+                self.arnes.quitar()
         self._assist = {}
         if grasp_assist:
             self._activar_assist()
@@ -506,7 +531,7 @@ class RobotSimulado:
         if self.marcha is not None:
             self.marcha.paso(ahora, c, self.dt)
         elif self.flotante:
-            self._aplicar_banda()
+            self.arnes.aplicar(self.dt)
         for mano in self.manos.values():
             mano.paso(self.dt)
         with self.cerrojo:
@@ -514,40 +539,26 @@ class RobotSimulado:
             if self._assist:
                 self._actualizar_assist()
 
-    def _aplicar_banda(self):
-        # solo se quita la fuerza que puso la propia cinta: los empujones con el raton
-        # del viewer tambien van por xfrc_applied y no hay que pisarlos
-        d = self.data
-        if self._banda_f is not None:
-            d.xfrc_applied[self.torso, :] -= self._banda_f
-            self._banda_f = None
-        if not self.banda:
-            return
-        delta = self.banda_ancla - d.xipos[self.torso]
-        dist = float(np.linalg.norm(delta))
-        if dist <= self.banda_largo:
-            return
-        u = delta / dist
-        mujoco.mj_objectVelocity(self.model, d, mujoco.mjtObj.mjOBJ_BODY, self.torso, self._vel6, 0)
-        v = self._vel6[3:]
-        f = BANDA_K * (dist - self.banda_largo) * u - BANDA_C * v
-        self._banda_f = np.concatenate([f, -20.0 * self._vel6[0:3]])   # par: que no gire como una peonza
-        d.xfrc_applied[self.torso, :] += self._banda_f
-
     def tecla(self, codigo):
-        """Teclas del viewer, como unitree_mujoco: 7 sube, 8 baja, 9 engancha/suelta la cinta."""
-        if not self.flotante:
+        """Teclas del viewer para el arnes (mantener pulsada = sigue moviendo):
+        7 sube, 8 baja, 9 engancha (polea encima, cable justo tenso), 6 quita (robot libre).
+        (0-5 no: el viewer las usa para los grupos de geometrias.)"""
+        a = self.arnes
+        if a is None:
             return
         if codigo == ord("9"):
-            self.banda = not self.banda
-            if self.banda:      # re-anclar encima de donde esta ahora el torso
-                self.banda_ancla = self.data.xipos[self.torso] + np.array([0.0, 0.0, 1.0])
-                self.banda_largo = 1.0
-            self.log(f"cinta elastica {'ENGANCHADA' if self.banda else 'SUELTA'}")
-        elif codigo == ord("7") and self.banda:
-            self.banda_largo = max(0.2, self.banda_largo - BANDA_PASO)
-        elif codigo == ord("8") and self.banda:
-            self.banda_largo += BANDA_PASO
+            if not a.enganchado:
+                a.enganchar()
+        elif codigo == ord("6"):
+            a.quitar()
+        elif codigo == ord("7"):
+            a.mover(-PASO_TECLA)
+        elif codigo == ord("8"):
+            a.mover(+PASO_TECLA)
+        else:
+            return
+        if codigo in (ord("9"), ord("6")):
+            self.log(a.resumen())
 
     # ------------------------------------------------------------------ estado
     def estado_motores(self):

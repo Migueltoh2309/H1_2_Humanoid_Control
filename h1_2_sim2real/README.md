@@ -78,7 +78,7 @@ verdad de terreno) y, en otra terminal con `entorno.sh`, el script tal cual (int
 
 ```bash
 ./scripts/sim.sh suelo                      # de pie en el suelo (base flotante, gravedad, contactos, piernas)
-./scripts/sim.sh suelo banda:=true          # colgado de la cinta elástica, pies ~16 cm sobre el suelo
+./scripts/sim.sh suelo arnes:=true          # colgado del arnés de grúa, pies ~10 cm sobre el suelo
 ```
 
 `mjcf/h1_2_escena_suelo.xml` lo **genera** `scripts/construir_escena_suelo.py` a partir de la escena con manos
@@ -102,9 +102,13 @@ Medido: quieto aguanta indefinidamente (pitch −1°), con los brazos adelante y
 un empujón de 50 N × 0.2 s y se cae con 100 N (no da pasos: en el robot real eso lo hace la política de Unitree).
 En `lowcmd` mandan **tus** ganancias: como en el robot real en Debug, cuélgalo antes.
 
-**Cinta elástica** (como `unitree_mujoco`, teclas en el viewer): **9** engancha/suelta, **7** sube, **8** baja.
-Para dejarlo de pie desde colgado: baja con 8 hasta que apoye y luego suelta con 9 (soltarlo desde arriba = cae
-10-15 cm y se vuelca, igual que en `unitree_mujoco`).
+**Arnés de grúa** (como el del laboratorio: polea encima, cable, gancho y dos correas en V al cuello;
+`arnes.py`, portado de `tareas/manipulacion/sim/arnes.py`). Es una cuerda: solo tira y queda floja en cuanto
+las piernas cargan el peso. Teclas en el viewer (mantener pulsada = sigue moviendo, a 3 cm/s como un cabrestante):
+**7** sube, **8** baja, **9** engancha (polea encima del robot, cable justo tenso), **6** lo quita (robot libre).
+Arriba a la derecha se ve qué fracción del peso lleva el cable. Para dejarlo de pie: baja con 8 hasta que la
+carga llegue a 0 % (las piernas sostienen) y quítalo con 6. Para rescatarlo: 9 y luego 7.
+`banda:=true` sigue valiendo como nombre antiguo de `arnes:=true`.
 
 ## 1c. Servicio `loco` y marcha cinemática (para tareas de alto nivel)
 
