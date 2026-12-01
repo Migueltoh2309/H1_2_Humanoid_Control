@@ -39,18 +39,18 @@ def _objeto(clase, x, y, est, gui=0.0, alto=0.06):
 
 def test_plan_cubo_alcanzable(plan):
     P, est, q = plan
-    o = _objeto("cubo", 0.30, 0.10, est, gui=math.radians(20))
+    o = _objeto("cubo", 0.30, -0.10, est, gui=math.radians(20))      # cubo -> C (der)
     p = P.planificar(o, q)
     assert p.ok, p.motivo
-    assert p.mano == "izq" and p.bandeja == "A"
+    assert p.mano == "der" and p.bandeja == "C"
     nombres = [t.nombre for t in p.tramos]
     assert nombres == ["aproximar", "descender", "elevar", "transportar", "bajar", "retirar", "volver"]
     from manip.cinematica import limites
-    lo, hi = limites("izq")
+    lo, hi = limites("der")
     for t in p.tramos:
         assert np.all(t.q_ruta >= lo - 1e-6) and np.all(t.q_ruta <= hi + 1e-6)
         assert np.max(np.abs(np.diff(np.vstack([t.q0, t.q_ruta]), axis=0))) < 0.16
-    ok, hmin, motivo = P.comprobar(p.tramos, q["der"])
+    ok, hmin, motivo = P.comprobar(p.tramos, q["izq"])
     assert ok, motivo
     # la guiñada de la mano está alineada con una cara del cubo, con la desalineación que se
     # admite (config: tolerancia_guinada, hasta 20 grados)
@@ -59,33 +59,33 @@ def test_plan_cubo_alcanzable(plan):
 
 def test_rechaza_fuera_de_alcance_y_otro_lado(plan):
     P, est, q = plan
-    lejos = P.planificar(_objeto("cubo", 0.65, 0.15, est), q)
+    lejos = P.planificar(_objeto("cubo", 0.65, -0.15, est), q)       # de su lado (C), fuera de alcance
     assert not lejos.ok and "agarre imposible" in lejos.motivo
-    otro = P.planificar(_objeto("cubo", 0.30, -0.10, est), q)        # cubo -> A (izq), objeto a la der
+    otro = P.planificar(_objeto("cubo", 0.30, 0.10, est), q)         # cubo -> C (der), objeto a la izq
     assert not otro.ok and "entrega" in otro.motivo
 
 
 def test_transporte_por_encima_de_los_otros(plan):
-    """Con el vaso (9.5 cm) en la mesa, la mano vacía y la cargada pasan por encima: la cargada,
+    """Con el cilindro (8 cm) en la mesa, la mano vacía y la cargada pasan por encima: la cargada,
     además, lo que el cubo cuelga por debajo de ella."""
     P, est, q = plan
-    cubo = _objeto("cubo", 0.30, 0.12, est)
-    vaso = _objeto("vaso", 0.38, 0.05, est, alto=0.095)
-    p = P.planificar(cubo, q, otros=[vaso])
+    cubo = _objeto("cubo", 0.30, -0.12, est)
+    cil = _objeto("cilindro", 0.38, -0.05, est, alto=0.08)
+    p = P.planificar(cubo, q, otros=[cil])
     assert p.ok, p.motivo
-    assert p.alturas["vacia"] >= 0.095 + 0.03 - 1e-9
-    assert p.alturas["carga"] >= p.alturas["colgado"] + 0.095 + 0.03 - 1e-9
+    assert p.alturas["vacia"] >= 0.08 + 0.03 - 1e-9
+    assert p.alturas["carga"] >= p.alturas["colgado"] + 0.08 + 0.03 - 1e-9
     t = {tr.nombre: tr for tr in p.tramos}
     for qq in t["transportar"].q_ruta:
-        assert P.mano_baja("izq", qq) >= P.z_mesa + p.alturas["carga"] - 1e-3
+        assert P.mano_baja("der", qq) >= P.z_mesa + p.alturas["carga"] - 1e-3
 
 
 def test_suelta_con_giro(plan):
     """Nivel 4: la mano suelta con su azimut de agarre + el giro pedido (+- la tolerancia)."""
     P, est, q = plan
-    o = _objeto("cubo", 0.30, 0.12, est, gui=math.radians(10))
+    o = _objeto("cubo", 0.30, -0.12, est, gui=math.radians(10))
     cruz = (est.tablero.cx, est.tablero.cy)
-    p = P.planificar(o, q, bandeja=cruz, mano="izq", giro=math.radians(30))
+    p = P.planificar(o, q, bandeja=cruz, mano="der", giro=math.radians(30))
     if not p.ok:
         pytest.skip(p.motivo)
     assert abs(math.remainder(math.radians(p.az_suelta - p.az_agarre - 30), math.pi / 2)) <= math.radians(5.5)

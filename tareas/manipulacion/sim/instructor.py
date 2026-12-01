@@ -1,6 +1,6 @@
 """El instructor del nivel 3, SOLO en el simulador (prueba del programa, no parte de él): mientras
 el robot transporta un objeto, desplaza o gira otro entre 5 y 10 cm (sec. 4), con la verdad de
-terreno del simulador (/sim/ground_truth/<cuerpo>) y /sim/poner_cuerpo. El programa no lo sabe:
+terreno del simulador en el mismo proceso (RobotMujoco.verdad / poner_cuerpo). El programa no lo sabe:
 lo tiene que ver en la siguiente observación.
 
 El supervisor lo llama en cada cambio de estado (`al_estado`); actúa la primera vez que ve
@@ -13,25 +13,25 @@ import numpy as np
 
 
 class Instructor:
-    def __init__(self, nodo_ros, objetos, zona, log=print, veces=1, semilla=0, destinos=None, holgura=0.10):
-        from geometry_msgs.msg import PoseStamped
-        self.nodo, self.objetos, self.zona, self.log = nodo_ros, list(objetos), zona, log
+    def __init__(self, robot, objetos, zona, log=print, veces=1, semilla=0, destinos=None, holgura=0.10):
+        self.robot, self.objetos, self.zona, self.log = robot, list(objetos), zona, log
         self.veces, self.rng = veces, np.random.default_rng(semilla)
-        self.gt, self.cerrojo = {}, threading.Lock()
-        self.PoseStamped = PoseStamped
-        for o in self.objetos:
-            nodo_ros.create_subscription(PoseStamped, f"/sim/ground_truth/{o}", lambda m, o=o: self._gt(o, m), 2)
-        self.pub = nodo_ros.create_publisher(PoseStamped, "/sim/poner_cuerpo", 2)
+        self.cerrojo = threading.Lock()
         self.hechos = []
         # el instructor no pone nada en el camino del brazo: lejos (holgura) del recorrido del
         # objeto transportado, de donde estaba a su destino (centro de su bandeja)
         self.destinos, self.holgura = destinos or {}, holgura
         self.inicio = {}
 
-    def _gt(self, o, m):
-        p, q = m.pose.position, m.pose.orientation
-        with self.cerrojo:
-            self.gt[o] = (np.array([p.x, p.y, p.z]), np.array([q.w, q.x, q.y, q.z]))
+    @property
+    def gt(self):
+        """{objeto: (pos, quat wxyz)} ahora (verdad de terreno)."""
+        out = {}
+        for o in self.objetos:
+            v = self.robot.verdad(o)
+            if v is not None:
+                out[o] = (np.asarray(v[0], float), np.asarray(v[1], float))
+        return out
 
     def _lejos(self, p, a, b):
         ab = b - a
@@ -39,14 +39,15 @@ class Instructor:
         return np.linalg.norm(p - (a + t * ab)) >= self.holgura
 
     def al_estado(self, estado, objeto, terminados=()):
-        if estado == "APROXIMAR" and objeto in self.gt:
+        if estado == "APROXIMAR" and objeto in self.objetos:
             self.inicio[objeto] = self.gt[objeto][0][:2].copy()
         if estado != "TRANSPORTAR" or len(self.hechos) >= self.veces:
             return
         a = self.inicio.get(objeto)
         b = self.destinos.get(objeto)
+        gt = self.gt
         with self.cerrojo:
-            libres = {o: v for o, v in self.gt.items() if o != objeto and o not in terminados
+            libres = {o: v for o, v in gt.items() if o != objeto and o not in terminados
                       and self.zona.contiene(v[0][0], v[0][1], margen=0.03)
                       and (a is None or b is None or self._lejos(v[0][:2], a, b))}
         if not libres:
@@ -65,11 +66,7 @@ class Instructor:
         giro = self.rng.uniform(-0.6, 0.6)               # y a veces lo gira
         qz = np.array([math.cos(giro / 2), 0, 0, math.sin(giro / 2)])
         q2 = _qmul(qz, q)
-        m = self.PoseStamped()
-        m.header.frame_id = o
-        m.pose.position.x, m.pose.position.y, m.pose.position.z = float(p2[0]), float(p2[1]), float(p2[2] + 0.002)
-        m.pose.orientation.w, m.pose.orientation.x, m.pose.orientation.y, m.pose.orientation.z = (float(v) for v in q2)
-        self.pub.publish(m)
+        self.robot.poner_cuerpo(o, [float(p2[0]), float(p2[1]), float(p2[2] + 0.002)], [float(v) for v in q2])
         self.hechos.append({"objeto": o, "desde": p.tolist(), "hasta": p2.tolist(), "giro_deg": math.degrees(giro)})
         self.log(f"  [instructor] mueve {o} {100 * np.linalg.norm(p2 - p):.1f} cm y lo gira "
                  f"{math.degrees(giro):.0f} grados")

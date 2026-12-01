@@ -16,7 +16,7 @@ Vigila todo el rato: FSM, roll/pitch > 10 grados, giro > 5 grados, rt/lowstate p
 seguimiento (choque) y cámara sin imágenes -> se congela el brazo y rampa de salida (las poses
 de calibración están a >= 10 cm sobre la mesa: ya es la altura de seguridad).
 
-    python3 herramientas/calibrar.py --sim                   # simulador (dominio 1, lo)
+    python3 herramientas/calibrar.py --sim                   # simulador (MuJoCo en el mismo proceso)
     python3 herramientas/calibrar.py --iface eth0 --realsense  # robot (PC2)
     python3 herramientas/calibrar.py --resolver datos/calibracion/muestras_<fecha>   # rehacer el ajuste
 En el simulador conviene el emisor IR apagado (sim_estacion.sh 0 emisor_ir:=false), como se
@@ -71,23 +71,15 @@ def principal(a):
     cfg_brazo = _leer(os.path.join(RAIZ, "config", "brazo.yaml"))
     poses = _leer(os.path.join(RAIZ, "config", "poses.yaml"))
     ac = cfg["aruco"]
-    IO.iniciar_dds(a.sim, a.iface)
-    estado = IO.Estado()
-    if not estado.esperar():
-        sys.exit("no llega rt/lowstate")
-    fsm = IO.LectorFsm()
+    from manip.conexion import conectar, fuente_imagen
+    robot, estado, fsm = conectar(a.sim, a.iface, escena=a.escena, visor=a.visor, log=log)
     f = fsm.leer()
     log(f"FSM = {f}")
     if f != 201:
         sys.exit("el robot tiene que estar en FSM 201 (rt/arm_sdk se ignora en silencio en otra FSM)")
     if not estado.motores_ok():
         sys.exit("hay motores con fallo")
-    if a.realsense:
-        from manip.fuentes import FuenteRealsense
-        fuente = FuenteRealsense(emisor=False)
-    else:
-        from manip.fuentes import FuenteRos
-        fuente = FuenteRos(con_color=False)
+    fuente = fuente_imagen(robot, emisor=False)      # proyector apagado: el ArUco sin puntos
     fr = fuente.fotograma(timeout=10.0)
     if fr is None:
         sys.exit("no llegan imágenes de la cámara (IR1 + profundidad)")
@@ -103,7 +95,7 @@ def principal(a):
     os.makedirs(carpeta, exist_ok=True)
     q_ini = {lado: estado.brazo(lado) for lado in C.LADOS}
     yaw0 = estado.rpy()[2]
-    brazo = Brazo(estado, cfg_brazo)
+    brazo = Brazo(estado, cfg_brazo, robot=robot)
     vig = Vigilante(estado, fsm, brazo, fuente, yaw0)
     vig.mirar_camara = True
     obs = {lado: np.array(poses["observacion"][lado]) for lado in C.LADOS}
@@ -178,7 +170,10 @@ def principal(a):
                    "error_seguimiento_max_deg": math.degrees(vig.err_max),
                    "muestras": [{k: (v.tolist() if isinstance(v, np.ndarray) else v) for k, v in m.items()}
                                 for m in muestras]}, fh, indent=1)
-    fuente.cerrar()           # sin esto, el hilo de rclpy aborta al salir
+    if robot is not None:
+        robot.cerrar()
+    else:
+        fuente.cerrar()
     log(f"{len(muestras)} muestras en {carpeta}")
     return carpeta
 
@@ -275,7 +270,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--sim", action="store_true")
     ap.add_argument("--iface", default="eth0")
-    ap.add_argument("--realsense", action="store_true", help="cámara por pyrealsense2 (PC2) en vez de ROS")
+    ap.add_argument("--visor", action="store_true", help="(simulador) abre el visor de MuJoCo")
     ap.add_argument("--balanceo", type=float, default=15.0, help="s mirando el tablero quieto (6.1.5); 0 = no")
     ap.add_argument("--lados", nargs="+", choices=C.LADOS)
     ap.add_argument("--resolver", help="carpeta de muestras: solo rehacer el ajuste")

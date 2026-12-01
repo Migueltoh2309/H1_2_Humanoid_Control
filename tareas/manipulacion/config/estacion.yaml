@@ -9,67 +9,97 @@ robot:
   # x del frente del pecho (malla de colisión de torso_link entre 1.4 y 1.6 m). En el
   # robot real se mide con la regla: es el origen de la distancia d.
   pecho_x: 0.09
-  # z de torso_link con el robot de pie y quieto (simulador, 10 s de pie: 1.0118 ± 0.0001).
-  # En el robot real sale de la calibración (hito 2).
-  torso_z: 1.012
+  # z de torso_link con el robot de pie y quieto (simulador, secuencia de arranque, 5 s de pie):
+  # rodillas a 0.36 rad 1.014; a 0.46 (la de ahora, cuerpo.yaml) 1.006. En el robot real sale de la
+  # calibración (hito 2).
+  torso_z: 1.006
   # inclinación del torso hacia atrás de pie (grados; simulador: 1.1). Informativo.
   torso_pitch_deg: -1.1
 
 mesa:
-  # superficie del tablero (m desde el suelo). El reto dice 86 cm; se sube a 92 cm (calzos
-  # de 6 cm en la mesa real) porque a 86 la mano solo llega al 80 % de la zona con la palma
-  # abajo y no llega a B ni a D; a 92 llega al 100 % y a las cuatro bandejas (mapa de
-  # alcance, herramientas/mapa_alcance.py --mesa, 2026-10-13).
-  altura: 0.92
-  ancho: 0.80             # tablero 80 (y) x 50 (x) cm, blanco mate
+  # Mesa REAL del laboratorio (fotos de src/tareas/fotos_reto_manipulacion, 2026-11-10): tablero
+  # NEGRO de 80 (y) x 50 (x) cm a 86 cm del suelo, con un reborde alrededor. Con la mesa a 86 cm
+  # la mano solo llega palma abajo hasta x ~0.475 m (mapa de alcance, datos/alcance/mesa86): con
+  # d = 30 cm alcanzaba el 2.5 % de la zona y ninguna bandeja; con d = 10 cm, el 80 % de la zona.
+  altura: 0.86
+  ancho: 0.80
   fondo: 0.50
   grosor: 0.03
-  # Distancia del borde cercano al pecho (10 a 35 cm). La elige el hito 1 con
-  # herramientas/mapa_alcance.py; ya no se mueve en toda la sesión.
+  reborde: {alto: 0.015, ancho: 0.010}   # labio del tablero (se ve en las fotos; estimado)
+  # Asas del carrito (foto 164495, 2026-11-11): un tubo a cada lado (izq y der del robot) a lo largo
+  # de todo el fondo, con un poste en cada esquina. ESTIMADAS en la foto, a medir con la regla:
+  # |y| del eje del tubo, x de los postes desde el borde cercano, alto del tubo sobre el tablero.
+  asas: {y: 0.46, x_desde_borde: [-0.01, 0.51], alto: 0.14, tubo: 0.04}
+  # Distancia del borde cercano al pecho (10 a 35 cm), elegida en el hito 1.
   d: 0.10
 
-# El enunciado no acota las posiciones en x de la zona y las bandejas: se toman de la figura
-# de la sección 4 (página 2), medida a 3.06 px/cm: centro de la zona a ~19 cm del borde
-# cercano, A y C a ~12 cm y B y D a ~30 cm. En la sesión se miden con la regla.
-zona_recogida:            # rectángulo de 40 (y) x 25 (x) cm, centrado en y
-  ancho: 0.40
+# El enunciado no acota la posición en x de la zona: rectángulo de 40 x 25 cm en el centro de la
+# mesa real (sin cinta: el tablero real no la tiene).
+zona_recogida:            # rectángulo de 36 (y) x 25 (x) cm, centrado en y
+  # 36 y no 40 cm de ancho: con las bandejas a 25.5 cm de la línea media (borde interior a 19.25)
+  # una zona de 40 las pisaba y un objeto colocado ahí salía despedido al empezar
+  ancho: 0.36
   fondo: 0.25
   centro_desde_borde: 0.19   # x del centro medida desde el borde cercano
   # Espacio libre mínimo entre las huellas de dos objetos al colocarlos (simulador; en la sesión
   # se le pide al instructor). Con 2 cm la mano, que rodea el objeto ~3 cm por cada lado y mide
   # 8 cm de ancho, tropezaba con el vecino; con 8 cm caben los cuatro (~15 cm entre centros).
   holgura_objetos: 0.08
+  cinta: false            # la mesa real no tiene la zona marcada
 
 bandejas:
-  lado: 0.12              # 12 x 12 cm con borde de 2 cm
-  borde: 0.02
-  espesor_pared: 0.004
-  y: 0.30                 # centro a 30 cm de la línea media
-  # x del centro medida desde el borde cercano (figura de la sección 4)
-  x_cerca: 0.12
-  x_lejos: 0.30
-  # A y B a la izquierda del robot (+y), C y D a la derecha (como en el dibujo, visto
-  # desde arriba con el robot abajo mirando hacia el tablero).
-  posiciones: {A: [cerca, izq], B: [lejos, izq], C: [cerca, der], D: [lejos, der]}
+  # Bandejas REALES (foto nueva_mesa_bandeja.jpeg, medidas con la homografía de los ArUco de las
+  # esquinas): a cada lado, una junto al borde cercano y otra detrás (las del fondo de la mesa,
+  # a ~40 cm del borde, no se alcanzan con la mesa a 86 cm). Centro a 26 cm de la línea media.
+  # x: centro medido desde el borde cercano. alto: de la pared (estimado en la foto).
+  lado: 0.125
+  espesor_pared: 0.003
+  y: 0.255               # 25.5-26.5 en la foto: la pared exterior no pisa el papel del ArUco
+  por_letra:
+    A: {fila: cerca, lado: izq, x: 0.075, alto: 0.045, color: [0.08, 0.30, 0.90]}   # azul
+    B: {fila: lejos, lado: izq, x: 0.25, alto: 0.045, color: [0.98, 0.45, 0.05]}    # naranja
+    C: {fila: cerca, lado: der, x: 0.075, alto: 0.020, color: [0.93, 0.93, 0.93]}   # blanca
+    D: {fila: lejos, lado: der, x: 0.25, alto: 0.020, color: [0.90, 0.05, 0.08]}    # roja
 
 aruco:
   diccionario: DICT_4X4_50
-  lado: 0.04              # marcadores de 4 cm
-  esquinas: [0, 1, 2, 3]  # ids en las esquinas del tablero: 0 cerca-izq, 1 lejos-izq, 2 lejos-der, 3 cerca-der
-  margen_esquina: 0.04    # centro del marcador a 4 cm de cada borde
-  mano: {izq: 10, der: 11}
+  lado: 0.06              # la parte negra (6 cm); con el papel blanco, 7 cm
+  papel: 0.07
+  # ids en las esquinas del tablero, en este orden: cerca-izq, lejos-izq, lejos-der, cerca-der.
+  # Fotos 2026-11-11 (164494/164495, carrito junto al robot): el 4 queda a la izquierda del robot del
+  # lado cercano -> [4, 2, 3, 5] (la de nueva_mesa_bandeja.jpeg daba [3, 5, 4, 2]: el carrito girado
+  # 180 grados). Estacion.ajustar prueba también el giro de 180 grados y se queda con el que encaja.
+  esquinas: [4, 2, 3, 5]
+  margen_esquina: 0.048   # centro a ~4.8 cm del canto exterior: el papel (7 cm) justo dentro del reborde
+  # en el dorso (la tapa blanca) de cada mano: la derecha es el 1 (foto chauro_mano.jpeg); la
+  # izquierda, por confirmar
+  mano: {izq: 0, der: 1}
 
-dianas:                   # nivel 1: pegatinas de 2 cm con una cruz
+dianas:                   # nivel 1
+  # Las reales (fotos 2026-11-11): X de cinta de papel crema, 7.5 cm de punta a punta, cinta de
+  # 2.4 cm, giradas al azar, sobre el tablero negro (con alfombrillas gris oscuro). Se toca el cruce.
+  forma: x                  # x (cinta) | disco (pegatina de `diametro`)
+  largo: 0.075
+  ancho_cinta: 0.024
   diametro: 0.02
-  separacion_min: 0.06
+  color: [0.93, 0.88, 0.72]
+  separacion_min: 0.10
+  bandejas: false           # en el nivel 1 las bandejas no están en la mesa (fotos 2026-11-11)
+  # dónde se buscan (x desde el borde cercano, y): el tablero alcanzable, fuera de los ArUco y de la
+  # etiqueta del canto derecho. Las de la foto tienen el centro de 15 a 31 cm del borde e y hasta
+  # +-0.22. El simulador pone los centros a medio largo + 1.5 cm del contorno (enteras dentro)
+  region: {x_desde_borde: [0.07, 0.38], y: [-0.30, 0.30]}
+  # semilla 9 del simulador: las de la foto (x desde el borde, y), medidas con los ArUco
+  foto: [[0.207, 0.222], [0.151, 0.077], [0.312, -0.014], [0.199, -0.139]]
+  semilla_foto: 9
 
 # Aspecto de la sala en el simulador (no afecta a la geometría de la estación). Pensado
 # para la detección: tablero blanco puro y mate sobre un canto gris (el borde se ve), suelo
 # más oscuro que el tablero, cinta azul en la zona, luz cenital difusa con una sola sombra.
 ambiente:
-  tablero: [0.96, 0.96, 0.95]     # placa superior (3 mm)
-  canto: [0.45, 0.45, 0.47]       # cuerpo del tablero y patas
-  suelo: [0.38, 0.38, 0.40]
+  tablero: [0.04, 0.04, 0.045]    # tablero negro (algo brillante en la foto; mate en el sim)
+  canto: [0.03, 0.03, 0.035]
+  suelo: [0.62, 0.63, 0.64]       # suelo gris claro del laboratorio
   paredes: [0.80, 0.79, 0.76]
   cinta_zona: [0.15, 0.35, 0.75]
   sala: {delante: 2.5, detras: -2.0, lado: 2.5, alto: 2.8}   # paredes (m, marco suelo)

@@ -94,10 +94,24 @@ def simulado(a):
              "arm_t": np.array([-1e9]), "arm_q": z, "arm_dq": z, "arm_kp": z, "arm_kd": z, "arm_tau": z,
              "arm_w": np.zeros(1), "loco_v": np.zeros(3), "loco_t_fin": np.zeros(1), "fsm": np.array([201.0])}
         t, f6, fuerzas = 0.0, np.zeros(6), []
+        vw = None
+        if a.visor:                  # a tiempo real, mirando la mano (la pelota hace de báscula)
+            import mujoco.viewer
+            vw = mujoco.viewer.launch_passive(m, d, show_left_ui=False, show_right_ui=False)
+            with vw.lock():
+                vw.cam.lookat[:] = d.xpos[w] + d.xmat[w].reshape(3, 3) @ off
+                vw.cam.distance, vw.cam.azimuth, vw.cam.elevation = 0.45, 200.0 if a.lado == "izq" else 160.0, -20.0
+                vw.opt.flags[mujoco.mjtVisFlag.mjVIS_CONTACTFORCE] = True
+                vw.opt.flags[mujoco.mjtVisFlag.mjVIS_CONTACTPOINT] = True
+            print(f"  FORCE_SET {fs}: cerrando el {a.dedo} contra la pelota fija (la báscula)", flush=True)
+            t_real = time.monotonic()
         for n in range(int(2.0 / sim.dt)):
             sim.poner_cuerpo("pelota", d.xpos[w] + d.xmat[w].reshape(3, 3) @ off, [1, 0, 0, 0])
             sim.paso(t, c)
             t += sim.dt
+            if vw is not None and n % 10 == 0:
+                vw.sync()
+                time.sleep(max(0.0, t_real + 2.0 * t - time.monotonic()))     # a medio ritmo
             if n * sim.dt > 1.5:
                 tot = 0.0
                 for i in range(d.ncon):
@@ -108,6 +122,10 @@ def simulado(a):
                         tot += abs(f6[0])
                 fuerzas.append(tot)
         f_act = float(mano.leer(J.FORCE_ACT, 6)[k])
+        if vw is not None:
+            print(f"    en la pelota: {np.mean(fuerzas) * 101.97:.0f} gf", flush=True)
+            time.sleep(1.5)
+            vw.close()
         filas.append({"force_set": fs, "force_act": f_act, "bascula_g": float(np.mean(fuerzas) * 101.97),
                       "angulo": float(mano.leer(J.ANGLE_ACT, 6)[k])})
     return filas
@@ -119,6 +137,7 @@ def main():
     ap.add_argument("--lado", default="izq", choices=["izq", "der"])
     ap.add_argument("--dedo", default="indice", choices=DEDOS)
     ap.add_argument("--lista", type=int, nargs="+", default=[200, 300, 400, 500, 600, 800])
+    ap.add_argument("--visor", action="store_true", help="(simulador) ver cada cierre en el visor de MuJoCo")
     a = ap.parse_args()
     if max(a.lista) > 800:
         sys.exit("FORCE_SET <= 800 gf (sec. 10)")

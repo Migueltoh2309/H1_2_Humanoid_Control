@@ -6,7 +6,7 @@ escena (sim/estaciones/estacion_n<N>_s<S>.json). No se fía de la percepción de
   * nivel 1: error de la yema (FK de las juntas medidas en el contacto) al centro de la diana
     más cercana, fuerza de contacto; superado si las 4 a <= 2 cm y <= 300 gf;
   * niveles 2-3: objeto COLOCADO = al final dentro de su bandeja, quieto y sin volcar (el cubo
-    sobre cualquier cara; el vaso y el prisma de pie); cogidos a la primera; tiempo por objeto;
+    sobre cualquier cara; el cilindro de pie; el prisma tumbado con el eje largo horizontal); cogidos a la primera; tiempo por objeto;
   * nivel 4: centro a la cruz (<= 1.5 cm) y giro respecto del inicial (<= 15 grados de 90);
   * todos: pasos (un pie a más de 5 cm de su huella), giro y fuerza máximos, salida segura.
 
@@ -74,8 +74,14 @@ def tirada(dirr, est, cat):
             b = est.bandejas[o["bandeja"]]
             dentro = bool(b.contiene(c["pos"][0], c["pos"][1], margen=0.0)) and c["pos"][2] > est.z_mesa - 0.02
             incl = c["inclinacion_deg"]
-            if o["forma"] == "caja" and abs(o["medidas"][0] - o["medidas"][2]) < 1e-3:
+            md = o.get("medidas")
+            if o["forma"] == "caja" and abs(md[0] - md[2]) < 1e-3:
                 incl = min(incl, abs(incl - 90))           # el cubo sobre cualquier cara
+            elif o["forma"] == "caja" and abs(md[1] - md[2]) < 1e-3 and "quat" in c:
+                # prisma tumbado (10 x 4 x 4): bien si el eje largo (x del cuerpo) sigue horizontal,
+                # apoye en la cara de 10 x 4 que apoye
+                w, x, y, z = c["quat"]
+                incl = abs(math.degrees(math.asin(min(1.0, abs(2 * (x * z - w * y))))))
             de_pie = o["forma"] == "esfera" or incl < 20
             ok = dentro and de_pie
             detalle[k] = {"en_bandeja": dentro, "inclinacion_deg": round(c["inclinacion_deg"], 1), "colocado": ok}
@@ -102,9 +108,14 @@ def tirada(dirr, est, cat):
             sim = 180.0 if (o["forma"] == "caja" and abs(o["medidas"][0] - o["medidas"][1]) > 1e-3) else 90.0
             giro = c1["guinada_deg"] - c0["guinada_deg"]
             e_gui = abs(math.degrees(math.remainder(math.radians(giro - 90.0), math.radians(sim))))
+            incl1 = c1["inclinacion_deg"]
+            md = o.get("medidas") or [0, 0, 0]
+            if o["forma"] == "caja" and abs(md[1] - md[2]) < 1e-3 and "quat" in c1:
+                w, x, y, z = c1["quat"]                     # prisma tumbado: el eje largo horizontal
+                incl1 = abs(math.degrees(math.asin(min(1.0, abs(2 * (x * z - w * y))))))
             out.update(objeto=clase, error_cruz_cm=round(e_pos, 2), giro_real_deg=round(giro, 1),
-                       error_giro_deg=round(e_gui, 1), de_pie=c1["inclinacion_deg"] < 20,
-                       superado=e_pos <= 1.5 and e_gui <= 15 and c1["inclinacion_deg"] < 20)
+                       error_giro_deg=round(e_gui, 1), de_pie=incl1 < 20,
+                       superado=e_pos <= 1.5 and e_gui <= 15 and incl1 < 20)
     return out
 
 

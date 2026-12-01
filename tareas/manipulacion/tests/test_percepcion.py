@@ -78,7 +78,7 @@ def test_cambios_detecta_objeto_movido(escena):
     from manip.tipos import ObjetoDetectado
     antes = ListaObjetos(0.0, [ObjetoDetectado(k, p.copy(), g, math.pi / 2, np.zeros(3), 1, 1, 100)
                                for k, (p, g) in verdad.items()], np.zeros(4), 0.0)
-    movido = [replace(o, centro=o.centro + np.array([0.06, 0, 0])) if o.clase == "vaso" else o for o in antes.objetos]
+    movido = [replace(o, centro=o.centro + np.array([0.06, 0, 0])) if o.clase == "cilindro" else o for o in antes.objetos]
     ahora = ListaObjetos(1.0, movido, np.zeros(4), 0.0)
-    assert set(cambios(antes, ahora)) == {"vaso"}
+    assert set(cambios(antes, ahora)) == {"cilindro"}
     json.dumps({k: list(v) for k, v in cambios(antes, ahora).items()})

@@ -16,7 +16,7 @@
 # avance / lateral: el centro del objeto a lo largo de los dedos y hacia el pulgar (m). Con el
 #   pulgar opuesto (rotación 0) pulgar y dedos se encuentran en ~(0.21, ·, +0.015) (mallas).
 
-cubo:                       # madera, 6 cm, 130 g, mu ~0.7 -> N >= 1.8 N por lado (~190 gf)
+cubo:                       # blanco, impreso, 6 cm, ~40 g, mu ~0.6 -> N >= 0.65 N por lado (~70 gf)
   tipo: arriba              # palma abajo, pulgar contra índice-medio-anular
   preforma: [1000, 1000, 1000, 1000, 800, 0]     # pulgar opuesto y algo flexionado
   cierre: [0, 0, 0, 0, 0, 0]
@@ -32,23 +32,36 @@ cubo:                       # madera, 6 cm, 130 g, mu ~0.7 -> N >= 1.8 N por lad
   alinear_bandeja_deg: 90
   tolerancia_m: null        # se mide en F3 (6.4.1)
 
-vaso:                       # vaso de 6 cm con arena, 250 g, mu ~0.6 -> N >= 4.1 N por lado (~420 gf)
-  # DESDE ARRIBA por su parte alta, como el cubo: el pulgar baja como un poste por la cara
-  # cercana y los dedos rodean la lejana. De lado no se puede: la muñeca (±0.46 rad) no deja
-  # bajar la mano y o el meñique toca la mesa o el pulgar queda sobre la boca.
+cilindro:                   # azul, impreso, 5 cm de diámetro y 8 de alto, de pie, ~40 g
+  # DESDE ARRIBA por su parte alta (como el vaso de 6 cm de antes): el pulgar baja como un poste
+  # por la cara cercana y los dedos rodean la lejana. N >= 0.65 N por lado (~70 gf).
   tipo: arriba
   preforma: [1000, 1000, 1000, 1000, 800, 0]
   cierre: [0, 0, 0, 0, 0, 0]
-  avance: 0.22          # barrido (barrido_agarre.py): 0.22 y 0.24 dan 3/3, 0.23 2/3
+  avance: 0.22
   lateral: 0.015
-  force_set: [500, 500, 500, 500, 700, 300]
-  altura_agarre: 0.065
-  prof_palma: 0.062     # 3 cm hasta la boca + 0.5 + 2.74
+  force_set: [300, 300, 300, 300, 450, 300]
+  altura_agarre: 0.055
+  prof_palma: 0.0575    # 2.5 cm hasta la cara de arriba + 0.5 + 2.74
   elev_deg: 0
   simetria_deg: 0           # redondo
+  # dónde queda DE VERDAD en la mano al elevarlo (marco de la muñeca; banco, 8 agarres, desviación
+  # 2-5 mm): resbala 2.4 cm hacia la muñeca y 3.3 cm lejos de la palma. Sin esto se soltaba con
+  # el fondo 3 cm más bajo de lo previsto: aplastado contra la bandeja, volcaba por encima de la pared
+  suelta_off: [0.1958, -0.0903, 0.0124]
+  # en el programa se suelta ~1.5 cm más alto de lo previsto y el cilindro va inclinado ~10-20 grados
+  # en la mano: cayendo 3 cm quedaba apoyado en la pared (61 grados). Apoyado en el fondo, no cae
+  suelta_sobre_fondo: -0.01
+  # Al dejarlo en la mesa (cambio de mano) volcaba al subir la mano: el anular rozaba su borde de
+  # arriba y lo arrastraba (traza fina, N3 s2). Soltando con el pulgar extendido y girado (rotación
+  # 1000) y subiendo recta: 6/8 en el banco (2/6 con la preforma). En la bandeja NO: al girar, el
+  # pulgar lo empuja contra la esquina (55 grados); ahí se suelta con la preforma.
+  retirada_horizontal: 0.0
+  suelta_mesa: [1000, 1000, 1000, 1000, 1000, 1000]
   tolerancia_m: null
 
-pelota:                     # goma firme del tamaño de una de tenis, 60 g; rueda al primer contacto (6.4.1)
+pelota:                     # naranja, impresa (dura), 7 cm, ~40 g; rueda al primer contacto (6.4.1)
+  # Parámetros del 2026-10-15 (pelota de 6.7 cm, 60 g) con el radio de 3.5 cm: por revalidar
   # DESDE ARRIBA con la palma APOYADA (3 mm sobre la pelota blanda): queda enjaulada entre la
   # palma, el pulgar (poste por la cara cercana) y los dedos antes de que pueda rodar. Con la
   # palma 5 mm por encima rueda al cerrar (barrido_agarre.py: 0/3 frente a 3/3).
@@ -58,10 +71,10 @@ pelota:                     # goma firme del tamaño de una de tenis, 60 g; rued
   avance: 0.215
   lateral: 0.015
   force_set: [400, 400, 400, 400, 550, 300]   # más agarre: se escurría al elevar en las tiradas
-  altura_agarre: 0.0335
+  altura_agarre: 0.035
   # 2026-10-15, barrido con 6 mm de error de posición (lo que suman percepción y brazo), 18
   # semillas: -30 grados y 0.052 -> 14/18; -20 y 0.055 (lo de antes) -> 9/18
-  prof_palma: 0.052     # 3.35 + 2.74 - 0.9: la palma la aprieta
+  prof_palma: 0.0535    # 3.5 + 2.74 - 0.9: la palma la aprieta
   elev_deg: -30         # dedos 30 grados hacia abajo: llegan más por debajo del ecuador
   elevaciones: [-30]
   simetria_deg: 0
@@ -70,37 +83,59 @@ pelota:                     # goma firme del tamaño de una de tenis, 60 g; rued
   # (el cuerpo llega a cabecear 2 grados). Soltándola a 3.5 cm cae libre: 6/12 frente a 5/12
   # con 8 mm de error; con 4 mm, 5/6 frente a 4/6 (0.03-0.055 igual).
   suelta_sobre_fondo: 0.035
+  # sobre la mesa (cambio de mano) apoyada: desde 3.5 cm rodaba 4-11 cm; apoyada, mediana ~3 cm
+  suelta_sobre_mesa: 0.0
   # dónde queda DE VERDAD en la mano (marco de la muñeca, mano izquierda; barrido con 4 mm de error,
   # 12 semillas, desviación 2 mm): 2.4 cm más cerca de la muñeca y 2.6 más hacia la palma que el
   # punto de agarre. Sin esto, en el cambio de mano por la mesa quedaba ~4.5 cm corta
-  suelta_off: [0.1915, -0.078, 0.018]
+  suelta_off: [0.1888, -0.0761, 0.010]   # esfera de 7 cm (banco 2026-11-10, 8 agarres, desv. 2-8 mm)
   tolerancia_m: null
 
-prisma:                     # 6x4x10 de pie, 144 g, mu ~0.7 -> N >= 2.0 N por lado (~210 gf)
-  # Desde arriba por su parte alta, como el vaso: pulgar de poste por una cara de 6 cm, dedos por
-  # la opuesta. Se coge por cualquiera de los dos lados (4 o 6 cm): 6/6 semillas; exigiendo los
-  # dedos perpendiculares al lado largo, la mitad de las guiñadas no tenían IK.
+prisma:                     # naranja, impreso, 10 x 4 x 4 cm TUMBADO, ~30 g
+  # Desde arriba, cruzando el lado largo: pulgar de poste por una cara de 10 x 4 y dedos por la
+  # opuesta (4 cm de ancho). Simétrico cada 180 grados. Solo 4 cm de alto: la palma queda baja.
   tipo: arriba
   preforma: [1000, 1000, 1000, 1000, 800, 0]
   cierre: [0, 0, 0, 0, 0, 0]
-  avance: 0.225         # barrido: 0.215 -> 5/6, 0.225 -> 6/6
+  avance: 0.22
   lateral: 0.015
-  force_set: [300, 300, 300, 300, 450, 300]
-  altura_agarre: 0.07
-  prof_palma: 0.062     # 3 cm hasta la cara de arriba + 0.5 + 2.74
-  elev_deg: 0
-  simetria_deg: 90          # de agarre: por cualquiera de los dos lados
-  # medidos con la verdad del simulador (giro.py, 6 agarres): al cerrar la reacción de los dedos
-  # sube la mano y al elevar el prisma resbala; queda ~4 cm más lejos de la palma y 1-3 cm más
-  # cerca de la muñeca. Y gira dentro de la mano al elevar (+5..+15 la izquierda, -5..-13 la
-  # derecha). Para colocarlo con precisión (nivel 4) se suelta con esto.
-  suelta_off: [0.205, -0.095, 0.02]   # entre la izquierda (-0.105) y la derecha (-0.09)
-  # deriva dentro de la mano al elevar: +-5-25 grados SIN signo fijo (depende de la cara que se
-  # coja): compensarla con un valor fijo anulaba las correcciones pequeñas del nivel 4 (pedía
-  # +20 y giraba 0). La corrige el lazo con la vista (observar tras cada paso).
-  deriva_giro: {izq: 0.0, der: 0.0}
-  # soltarlo APOYADO: el fondo previsto 1 cm por debajo de la mesa. Si toca antes, el brazo
-  # (kp 100) y el resbalamiento en la mano lo absorben; soltándolo en el aire un prisma de 10 cm
-  # cae unos cm y vuelca (nivel 4, 2026-10-14)
-  suelta_sobre_fondo: -0.010
+  force_set: [450, 450, 450, 450, 600, 300]   # con 300/450 se escurría en el transporte (N2-N4)
+  # dedos 30-45 grados hacia abajo: con 0/-20 la mano derecha solo lo cogía con el eje largo a
+  # ~120-135 grados; con -30/-45, en 0-15 y 75-165 (mapa de IK 2026-11-10). Falta validarlo en el banco
+  elev_deg: -30
+  elevaciones: [-30, -45]
+  guinada_rel_deg: 90       # los dedos cruzan el eje largo (la guiñada del objeto es la de ese eje)
+  simetria_deg: 180
+  # la palma a 3 cm: con 2 cm no hay IK (barrido 2026-11-10). Con la mano de su lado solo hay plan
+  # si los dedos apuntan de frente o cruzando el cuerpo; si el eje largo obliga a girarlos hacia
+  # fuera (sin IK, 4 de 8 guiñadas), la otra mano lo reorienta por la mesa (4/4 en el banco)
+  altura_agarre: 0.03
+  prof_palma: 0.0524    # la palma ~1.5 cm sobre la cara de arriba (barrido: con estos, 3/3 cuando hay IK)
+  # soltándolo apoyado (fondo 5 mm por debajo) la retirada rozaba la mesa (holgura -0.1 cm)
+  suelta_sobre_fondo: 0.025
+  # en el cambio de mano por la mesa se deja con el eje largo donde la mano receptora lo coge (mapa de
+  # agarre con los dedos a -30/-45: la derecha coge con el eje a 0-15 y 75-165 grados, la izquierda
+  # a 15-105 y 165-180; las dos, a 75-105)
+  entrega_guinada_deg: {der: 5, izq: 175}
+  # al cerrar se alinea con los dedos (la guiñada salta 13-24 grados en CERRAR, traza N4 2026-11-10):
+  # nivel 4, la mano suelta con el azimut que da la guiñada pedida
+  encaja_en_mano: true
+  # y queda en la mano ~4.8 cm más allá de donde supone el plan: soltándolo con el punto de agarre
+  # quedaba a 2.7-3.8 cm de la cruz (banco 2026-11-10, mano izq desde el sitio de la entrega, 3
+  # agarres: [0.1905-0.1906, -0.0894/-0.0905, 0.0225-0.0235]; la derecha, en espejo)
+  suelta_off: [0.1906, -0.0902, 0.023]
+  # sobre la mesa (cruz del N4, entregas) casi apoyado: soltándolo a 2.5 cm (el centro 3 cm por encima
+  # del de reposo) caía de canto, inclinado 14-21 grados en la mano, y se deslizaba 2.5 cm (traza N4 s1)
+  suelta_sobre_mesa: 0.005
+  # y al abrir la mano sobre la mesa se desplaza ~3 cm a lo largo de los dedos (el pulgar lo empuja;
+  # N4 s1, 3 sueltas con la izquierda: +29.7 mm hacia los dedos, 0 de lado): la mano se retrasa eso.
+  ajuste_suelta_mesa: {izq: [0.03, 0.0, 0.0], der: [0.025, 0.0, 0.0]}   # der: N4 s0, 3 sueltas, 22-28 mm
+  # la guiñada final sale ~7 grados por encima de la del azimut de suelta en la izquierda (3 de 3)
+  # y ~9 por debajo en la derecha (1): se descuenta
+  deriva_giro: {izq: 6.0, der: 3.0}     # sistema completo N4 2026-11-10: izq +3/+7/+7, der +9/0/0
+  # 10 cm en una bandeja de 11.9 por dentro: entra solo paralelo a las paredes
+  alinear_bandeja_deg: 90
+  # +-25 al final: al cerrar se alinea con los dedos (saltos de 13-24 grados medidos, cogido igual); tras
+  # una entrega queda a ~10 grados de la guiñada pedida y con +-20 la receptora no tenía IK (N4 s1)
+  tolerancia_guinada: [0, -10, 10, -20, 20, -25, 25]
   tolerancia_m: null

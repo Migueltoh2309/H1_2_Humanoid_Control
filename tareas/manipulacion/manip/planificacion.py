@@ -43,7 +43,8 @@ def agarre_de(d):
                   force_set=list(d["force_set"]), altura_agarre=float(d["altura_agarre"]),
                   elev_deg=float(d.get("elev_deg", 0.0)), tolerancia_m=d.get("tolerancia_m") or 0.0,
                   previo=list(d["previo"]) if d.get("previo") else None,
-                  suelta=list(d["suelta"]) if d.get("suelta") else None)
+                  suelta=list(d["suelta"]) if d.get("suelta") else None,
+                  suelta_mesa=list(d["suelta_mesa"]) if d.get("suelta_mesa") else None)
 
 
 class Planificador:
@@ -63,14 +64,26 @@ class Planificador:
         # guiñada de los dedos respecto de la del objeto (rotulador: 90 = cruzando su eje)
         # altura de suelta sobre el fondo por objeto (rotulador: desde encima del borde)
         self.suelta_sobre = {k: v.get("suelta_sobre_fondo") for k, v in agarres.items()}
+        # y al dejarlo sobre la mesa (cambio de mano, nivel 4), si es distinta: la pelota, que en la
+        # bandeja se suelta desde 3.5 cm, sobre la mesa rodaba 4-11 cm
+        self.suelta_mesa = {k: v.get("suelta_sobre_mesa") for k, v in agarres.items()}
         # desalineación de guiñada que tolera el agarre de cada objeto (si no, la de la config)
         self.tol_guinada = {k: v.get("tolerancia_guinada") for k, v in agarres.items()}
         self.suelta_off = {k: v.get("suelta_off") for k, v in agarres.items()}
         # retroceso hacia la muñeca antes de subir, en las sueltas sobre la mesa (el pulgar deja de
         # tocar la cara del prisma); a la pelota, en cambio, los dedos la arrastran de vuelta
         self.retirada_atras = {k: bool(v.get("retirada_atras", True)) for k, v in agarres.items()}
+        # o el desplazamiento horizontal (m) con signo: + hacia la muñeca, - hacia delante (los dedos
+        # se separan del objeto: el cilindro, que el anular abierto seguía tocando)
+        self.retirada_h = {k: float(v.get("retirada_horizontal", 0.03 if v.get("retirada_atras", True) else 0.0))
+                           for k, v in agarres.items()}
         # giro que el objeto da dentro de la mano entre el agarre y la suelta (grados, por mano)
         self.deriva_giro = {k: v.get("deriva_giro") or {} for k, v in agarres.items()}
+        # el objeto se alinea con los dedos al cerrar (su guiñada en la mano la fija el azimut de la mano)
+        self.encaja = {k: bool(v.get("encaja_en_mano")) for k, v in agarres.items()}
+        self.ajuste_mesa = {k: v.get("ajuste_suelta_mesa") for k, v in agarres.items()}
+        # dentro de la bandeja, retirada horizontal hacia la muñeca antes de subir (m; 0 = solo subir)
+        self.retirada_bandeja = {k: v.get("retirada_bandeja") for k, v in agarres.items()}
         # dedos (además del pulgar) que deben seguir tocando con el objeto ya elevado: con menos,
         # el agarre es débil y se cae en el transporte (la pelota sujeta solo por índice y medio)
         self.dedos_elevado = {k: int(v.get("dedos_elevado", 1)) for k, v in agarres.items()}
@@ -82,6 +95,10 @@ class Planificador:
         # el cubo girado 45 ocupa su diagonal (8.5 cm) y, con 1-2 cm de error, queda apoyado en
         # la pared, inclinado 21 grados (nivel 3, 2026-10-15)
         self.alinear_bandeja = {k: v.get("alinear_bandeja_deg") for k, v in agarres.items()}
+        # guiñada (grados, módulo la simetría del agarre) con la que se deja el objeto en el cambio
+        # de mano por la mesa: la que la mano receptora coge de frente (el prisma tumbado con el eje
+        # largo cruzado, los dedos hacia delante)
+        self.entrega_guinada = {k: v.get("entrega_guinada_deg") for k, v in agarres.items()}
         self.catalogo = catalogo
         self.q_obs = {k: np.asarray(v, dtype=float) for k, v in q_obs.items()}
         self.z_mesa = est.z_mesa - est.torso_z
@@ -133,7 +150,7 @@ class Planificador:
 
     # ------------------------------------------------------------ IK de agarre y suelta
     def _candidatas(self, lado, p, gui_obj, sim, elevs, q_semilla, q_otro, extra_az=(), azs=None, off=None,
-                    mano=None, modo="arriba", clase=None, altura=None):
+                    mano=None, modo="arriba", clase=None, altura=None, por_orden=False):
         """Posturas que llegan a p con la palma abajo y una guiñada compatible con el objeto,
         con su preagarre y su recta de descenso ya comprobados contra el modelo; ordenadas por
         cercanía a q_semilla. El preagarre sube lo justo para que el punto más bajo de la mano
@@ -198,7 +215,17 @@ class Planificador:
                     continue
                 out.append({"q": baja.q1, "q_pre": qp, "p_pre": p_pre, "az": az, "elev": elev, "R": R,
                             "baja": baja, "coste": float(np.abs(q - q_semilla).sum())})
+        if por_orden:       # azimuts impuestos por orden de preferencia (el primero, el más cercano al pedido)
+            return sorted(out, key=lambda c: (azs.index(c["az"]), c["coste"]))
         return sorted(out, key=lambda c: c["coste"])
+
+    def _gui_entrega(self, clase, receptora):
+        """Guiñada (grados) con la que dejar `clase` en la mesa para que la coja `receptora`: un
+        número, o uno por mano receptora ({izq: .., der: ..}). None si no hay."""
+        g = self.entrega_guinada.get(clase)
+        if isinstance(g, dict):
+            g = g.get(receptora)
+        return g
 
     def z_en(self, x, y):
         """Altura de la mesa en (x, y) del torso: del plano medido si lo hay, si no de la config."""
@@ -215,15 +242,20 @@ class Planificador:
     def off(self, lado, clase):
         return C.punto_agarre(lado, self.prof_palma[clase], self.avance[clase], self.lateral[clase])
 
-    def off_suelta(self, lado, clase):
+    def off_suelta(self, lado, clase, mesa=False):
         """Dónde queda DE VERDAD el objeto en la mano al soltarlo (marco de la muñeca): al cerrar,
         la reacción de los dedos sube la mano (el brazo cede) y al elevar el objeto resbala unos
         cm (prisma: 4 cm más lejos de la palma). Medido (tabla `suelta_off`, x y z de la mano
         izquierda); si no hay medida, el punto de agarre."""
         so = self.suelta_off.get(clase)
         if so is None:
-            return self.off(lado, clase)
-        return np.array([so[0], so[1] if lado == "izq" else -so[1], so[2]])
+            base = self.off(lado, clase)
+        else:
+            base = np.array([so[0], so[1] if lado == "izq" else -so[1], so[2]])
+        aj = (self.ajuste_mesa.get(clase) or {}).get(lado) if mesa else None
+        # sobre la mesa, al abrir la mano el objeto se desplaza (el pulgar lo empuja a lo largo de los
+        # dedos): se suelta con la mano retrasada eso, en su propio marco
+        return base + np.asarray(aj, float) if aj is not None else base
 
     def agarre_ik(self, lado, obj, q_semilla, q_otro, altura=None):
         ag = self.agarres[obj.clase]
@@ -240,7 +272,7 @@ class Planificador:
                                 mano=ag.preforma, modo=self.modo.get(obj.clase, "arriba"), clase=obj.clase,
                                 altura=altura), p
 
-    def suelta_ik(self, lado, bandeja, obj, desfase, q_semilla, q_otro, azs=None):
+    def suelta_ik(self, lado, bandeja, obj, desfase, q_semilla, q_otro, azs=None, estricto=False):
         """Objeto centrado en la bandeja, o en un punto de la mesa si `bandeja` es (x, y).
         `desfase` = guiñada del objeto - azimut de la mano."""
         ag = self.agarres[obj.clase]
@@ -250,32 +282,52 @@ class Planificador:
         else:
             x, y, fondo = bandeja[0], bandeja[1], 0.0
         sobre = self.suelta_sobre.get(obj.clase)
+        if not isinstance(bandeja, str) and self.suelta_mesa.get(obj.clase) is not None:
+            sobre = self.suelta_mesa[obj.clase]     # sobre la mesa (cambio de mano), otra altura
         sobre = self.cfg["suelta_sobre_fondo"] if sobre is None else sobre
         p = np.array([x, y, self.z_en(x, y) + fondo + sobre + ag.altura_agarre])
-        elevs = [ag.elev_deg] + [e for e in self.cfg["elevaciones"] if e != ag.elev_deg]
+        # las mismas elevaciones de los dedos que en el agarre (el prisma tumbado, a -30/-45)
+        elevs = self.elevaciones.get(obj.clase) or \
+            [ag.elev_deg] + [e for e in self.cfg["elevaciones"] if e != ag.elev_deg]
         if azs is not None:
             pass                                  # impuestos (nivel 4: girado lo pedido)
         elif self.catalogo[obj.clase]["forma"] == "cilindro_tumbado" and isinstance(bandeja, str):
             # solo cabe en la diagonal: guiñada del objeto 45 + k·90 -> azimut de la mano
             azs = [math.degrees(math.remainder(math.radians(45 + 90 * k) - desfase, 2 * math.pi)) for k in range(4)]
             azs = [a for a in azs if -95 <= a <= 95]
+        elif self._gui_entrega(obj.clase, {"izq": "der", "der": "izq"}[lado]) is not None \
+                and not isinstance(bandeja, str):
+            paso = math.degrees(self.simetria.get(obj.clase, 0.0)) or 360.0
+            base = float(self._gui_entrega(obj.clase, {"izq": "der", "der": "izq"}[lado]))
+            # del más cercano al objetivo al más lejano (sorted() a secas probaba primero el más negativo:
+            # el prisma quedaba 20 grados corto)
+            azs = [round(math.degrees(math.remainder(math.radians(base + paso * k + dt) - desfase, 2 * math.pi)), 1)
+                   for dt in (0.0, -10.0, 10.0, -20.0, 20.0) for k in range(int(round(360 / paso)))]
+            azs = [a for a in dict.fromkeys(azs) if -95 <= a <= 95]
+            ok = self._candidatas(lado, p, 0.0, 0.0, elevs, q_semilla, q_otro, azs=azs,
+                                  off=self.off_suelta(lado, obj.clase, mesa=not isinstance(bandeja, str)),
+                                  mano=[500 if a < 1000 else 1000 for a in ag.cierre],
+                                  modo=self.modo.get(obj.clase, "arriba"), por_orden=True)
+            if ok or estricto:
+                return ok, p
+            azs = None                            # girado no hay postura: se deja como esté
         elif self.alinear_bandeja.get(obj.clase) and isinstance(bandeja, str):
             paso = float(self.alinear_bandeja[obj.clase])
-            azs = sorted({round(math.degrees(math.remainder(math.radians(paso * k + dt) - desfase, 2 * math.pi)), 1)
-                          for k in range(int(round(360 / paso))) for dt in (0.0, -8.0, 8.0)})
-            azs = [a for a in azs if -95 <= a <= 95]
+            azs = [round(math.degrees(math.remainder(math.radians(paso * k + dt) - desfase, 2 * math.pi)), 1)
+                   for dt in (0.0, -8.0, 8.0) for k in range(int(round(360 / paso)))]
+            azs = [a for a in dict.fromkeys(azs) if -95 <= a <= 95]
             ok = self._candidatas(lado, p, 0.0, 0.0, elevs, q_semilla, q_otro, azs=azs,
-                                  off=self.off_suelta(lado, obj.clase),
+                                  off=self.off_suelta(lado, obj.clase, mesa=not isinstance(bandeja, str)),
                                   mano=[500 if a < 1000 else 1000 for a in ag.cierre],
-                                  modo=self.modo.get(obj.clase, "arriba"))
+                                  modo=self.modo.get(obj.clase, "arriba"), por_orden=True)
             if ok:
                 return ok, p
             azs = None                            # alineado no hay postura: como antes
         # al soltar, la mano aún sujeta: dedos medio cerrados (el objeto los para)
         return self._candidatas(lado, p, 0.0, 0.0, elevs, q_semilla, q_otro, azs=azs,
-                                off=self.off_suelta(lado, obj.clase),
+                                off=self.off_suelta(lado, obj.clase, mesa=not isinstance(bandeja, str)),
                                 mano=[500 if a < 1000 else 1000 for a in ag.cierre],
-                                modo=self.modo.get(obj.clase, "arriba")), p
+                                modo=self.modo.get(obj.clase, "arriba"), por_orden=azs is not None), p
 
     def rehacer_descenso(self, plan, p_nuevo, q_pre):
         """Descenso y elevación del `plan` hacia el punto de agarre corregido `p_nuevo` (marco
@@ -304,13 +356,13 @@ class Planificador:
         """Dónde suelta el plan el objeto (marco del torso del plan): FK del final de la bajada."""
         lado, clase = plan.mano, plan.objeto.clase
         T = C.fk(lado, {t.nombre: t for t in plan.tramos}["bajar"].q_ruta[-1])
-        return T[:3, :3] @ self.off_suelta(lado, clase) + T[:3, 3]
+        return T[:3, :3] @ self.off_suelta(lado, clase, mesa=not isinstance(plan.bandeja, str)) + T[:3, 3]
 
     def rehacer_suelta(self, plan, p_nuevo, q_actual):
         """Bajada y retirada hacia el punto de suelta corregido (la inclinación del cuerpo con el
         brazo extendido, igual que antes de agarrar). Devuelve (bajar, retirar) o None."""
         lado, clase = plan.mano, plan.objeto.clase
-        off = self.off_suelta(lado, clase)
+        off = self.off_suelta(lado, clase, mesa=not isinstance(plan.bandeja, str))
         t = {tr.nombre: tr for tr in plan.tramos}
         R = C.fk(lado, t["bajar"].q_ruta[-1])[:3, :3]
         T0 = C.fk(lado, q_actual)
@@ -320,7 +372,11 @@ class Planificador:
             return None
         Tr = C.fk(lado, t["retirar"].q_ruta[-1])
         p_ret = Tr[:3, :3] @ off + Tr[:3, 3]
-        sube = self.retirada(lado, baja.q1, p_nuevo, p_ret[2], R, off, atras=not isinstance(plan.bandeja, str) and self.retirada_atras.get(clase, True))
+        en_bandeja = isinstance(plan.bandeja, str)
+        sube = self.retirada(lado, baja.q1, p_nuevo, p_ret[2], R, off,
+                             atras=not en_bandeja or bool(self.retirada_bandeja.get(clase)),
+                             d_atras=(float(self.retirada_bandeja.get(clase) or 0.0) if en_bandeja
+                                      else self.retirada_h.get(clase, 0.03)))
         return None if sube is None else (baja, sube)
 
     def retirada(self, lado, q, p, z_fin, R, off, atras=False, d_atras=0.03):
@@ -328,7 +384,7 @@ class Planificador:
         atrás en horizontal (hacia la muñeca): el pulgar, que hacía de poste, deja de tocar la cara
         del objeto (si sube tocándola lo arrastra y lo gira 7-12 grados)."""
         tramos = []
-        if atras:
+        if atras and abs(d_atras) > 1e-4:
             x = R[:, 0].copy()
             x[2] = 0.0
             x /= max(np.linalg.norm(x), 1e-9)
@@ -456,19 +512,36 @@ mete el pulgar abierto 10 cm hacia la mesa y la bandeja). Al ELEVAR, la de la
             fallos[r] = fallos.get(r, 0) + 1
         for c in cands[:6]:
             desfase = math.remainder(obj.guinada - math.radians(c["az"]), 2 * math.pi)
+            if self.encaja.get(obj.clase):
+                # se alinea con los dedos al cerrar: en la mano queda a -guinada_rel del azimut (más la
+                # deriva medida), no con el desfase que tenía en la mesa
+                desfase = math.remainder(-self.guinada_rel.get(obj.clase, 0.0)
+                                         + math.radians(float(self.deriva_giro.get(obj.clase, {}).get(lado, 0.0))),
+                                         2 * math.pi)
             azs_su = None
             if giro is not None:
-                # guiñada final = az_suelta + (guiñada - az_agarre) = guiñada + giro (mód. simetría)
                 paso = math.degrees(obj.simetria) if obj.simetria > 0 else 360.0
-                # el objeto CONSERVA su desfase con la mano al cerrar (medido con la verdad del
-                # simulador: no se alinea con los dedos; deriva +5-11 grados al elevar): la mano
-                # gira exactamente `giro` entre el agarre y la suelta
-                base = c["az"] + math.degrees(giro) - float(self.deriva_giro.get(obj.clase, {}).get(lado, 0.0))
+                deriva = float(self.deriva_giro.get(obj.clase, {}).get(lado, 0.0))
+                if self.encaja.get(obj.clase):
+                    # el objeto SE ALINEA CON LOS DEDOS al cerrar (prisma tumbado: medido con la verdad
+                    # del simulador, salta 13-24 grados en CERRAR): su guiñada en la mano es la del
+                    # azimut de la mano menos guinada_rel, venga como venga -> la mano suelta con el
+                    # azimut que deja la guiñada PEDIDA (guiñada + giro), no "girando lo mismo"
+                    base = math.degrees(obj.guinada + giro + self.guinada_rel.get(obj.clase, 0.0)) - deriva
+                else:
+                    # conserva su desfase con la mano: la mano gira exactamente `giro`
+                    base = c["az"] + math.degrees(giro) - deriva
+                dts = np.arange(-tol_giro_deg, tol_giro_deg + 1e-6, 2.5)
                 azs_su = sorted({round(math.degrees(math.remainder(math.radians(base + k * paso + dt), 2 * math.pi)), 1)
-                                 for k in range(int(round(360 / paso))) for dt in (0.0, -tol_giro_deg, tol_giro_deg)},
+                                 for k in range(int(round(360 / paso))) for dt in dts},
                                 key=lambda a: abs(math.remainder(math.radians(a - base), math.radians(paso))))
                 azs_su = [a for a in azs_su if -95 <= a <= 95]
-            sueltas, p_su = self.suelta_ik(lado, bandeja, obj, desfase, c["q_pre"], q_otro, azs=azs_su)
+            # en una entrega con guiñada pedida (reorientar) no vale soltarlo como esté: si con este
+            # agarre no se puede, se prueba el siguiente
+            reorienta = not isinstance(bandeja, str) and giro is None and \
+                self._gui_entrega(obj.clase, {"izq": "der", "der": "izq"}[lado]) is not None
+            sueltas, p_su = self.suelta_ik(lado, bandeja, obj, desfase, c["q_pre"], q_otro, azs=azs_su,
+                                           estricto=reorienta)
             if not sueltas:
                 fallo("suelta imposible: " + ", ".join(f"{k} x{v}" for k, v in self.razones.items()))
             off = self.off(lado, obj.clase)
@@ -483,7 +556,7 @@ mete el pulgar abierto 10 cm hacia la mesa y la bandeja). Al ELEVAR, la de la
                 t1 = self.transito(lado, q0, c["q_pre"], q_otro, obst, "aproximar", rng, altura=alt_vacia)
                 t2 = c["baja"]
                 t3 = self.linea(lado, c["q"], p_ag, p_up_g, c["R"], "elevar", off=off)
-                off_s = self.off_suelta(lado, obj.clase)
+                off_s = self.off_suelta(lado, obj.clase, mesa=not isinstance(bandeja, str))
                 p_up_s = hasta(s["q"], p_su, alt_carga, s["p_pre"])
                 q_up_s, _, _, ok_s = C.ik(lado, p_up_s, s["R"], q0=s["q_pre"], lim=self.lim[lado],
                                           tol_pos=self.cfg.get("tol_ik", 0.004), off=off_s)
@@ -491,7 +564,9 @@ mete el pulgar abierto 10 cm hacia la mesa y la bandeja). Al ELEVAR, la de la
                 t4 = self.transito(lado, t3.q1, q_up_s, q_otro, obst, "transportar", rng, altura=alt_carga) \
                     if (t3 is not None and ok_s) else None
                 t6 = self.retirada(lado, s["q"], p_su, hasta(s["q"], p_su, alt_vacia, s["p_pre"])[2], s["R"], off_s,
-                                   atras=not isinstance(bandeja, str) and self.retirada_atras.get(obj.clase, True))
+                                   atras=not isinstance(bandeja, str) or bool(self.retirada_bandeja.get(obj.clase)),
+                                   d_atras=(self.retirada_h.get(obj.clase, 0.03) if not isinstance(bandeja, str)
+                                            else float(self.retirada_bandeja.get(obj.clase) or 0.0)))
                 t7 = self.transito(lado, t6.q1, self.q_obs[lado], q_otro, obst, "volver", rng, altura=alt_vacia) \
                     if t6 is not None else None
                 tramos = [t1, t2, t3, t4, t5, t6, t7]
@@ -512,11 +587,28 @@ mete el pulgar abierto 10 cm hacia la mesa y la bandeja). Al ELEVAR, la de la
         return Plan(obj, lado, ag, bandeja, [], False, "ningún plan pasa la comprobación: " +
                     "; ".join(f"{k} (x{v})" for k, v in sorted(fallos.items(), key=lambda x: -x[1])[:3]))
 
-    def tocar(self, lado, p, q_actual, q_otro, preforma, elevs=(-45.0, -30.0, -60.0), sobre=0.008, sondeo=0.02,
-              semilla=0):
+    def tocar(self, lado, p, q_actual, q_otro, preforma, elevs=(-45.0, -30.0, -60.0), sobre=0.008, sondeo=0.06,
+              semilla=0, sondeos_cortos=(0.04, 0.03, 0.02)):
+        """tocar_sondeo con `sondeo` y, si no hay plan, con los `sondeos_cortos`: lejos del pecho el brazo no
+        llega a bajar 6 cm por debajo de la mesa (las X reales llegan a x 0.50: con 6 cm no hay plan más
+        allá de 0.46, con 3 cm llega a 0.50 y con 2 cm a 0.52; 2026-11-11)."""
+        motivo = ""
+        for s in (sondeo,) + tuple(x for x in sondeos_cortos if x < sondeo):
+            plan, motivo = self.tocar_sondeo(lado, p, q_actual, q_otro, preforma, elevs, sobre, s, semilla)
+            if plan is not None:
+                plan["sondeo"] = s
+                return plan, ""
+            if motivo.startswith("sin postura"):
+                break               # sin IK sobre la diana: un sondeo más corto no lo arregla
+        return None, motivo
+
+    def tocar_sondeo(self, lado, p, q_actual, q_otro, preforma, elevs=(-45.0, -30.0, -60.0), sobre=0.008,
+                     sondeo=0.06, semilla=0):
         """Nivel 1: la yema del índice (PUNTOS_MANO['indice_toque']) a `sobre` m sobre el punto p de la
         mesa, con la palma abajo y los dedos inclinados `elevs`; luego una recta de `sondeo` m
-        hacia abajo (se para por contacto) y la retirada. Devuelve (tramos, motivo)."""
+        hacia abajo (se para por contacto) y la retirada. 6 cm: el brazo (kp 100) se queda 1-2 cm corto
+        por la gravedad, y al estirarse el cuerpo se inclina: con 2 y 3.5 cm la mano izquierda no llegaba a
+        la mesa cerca del pecho (2 de 12 dianas, 2026-11-10). El contacto lo corta igual (fuerza del índice). Devuelve (tramos, motivo)."""
         rng = np.random.default_rng(semilla)
         off = C.PUNTOS_MANO["indice_toque"][lado]
         objetivo = np.array([p[0], p[1], self.z_en(p[0], p[1]) + sobre])
@@ -526,12 +618,22 @@ mete el pulgar abierto 10 cm hacia la mesa y la bandeja). Al ELEVAR, la de la
         if not cands:
             return None, "sin postura: " + ", ".join(f"{k} x{v}" for k, v in self.razones.items())
         obst = self.nube(())
-        for c in cands[:4]:
+        for c in cands[:10]:      # 10 y no 4: junto a una bandeja honda las primeras la rozan
             t1 = self.transito(lado, np.asarray(q_actual, float), c["q_pre"], q_otro, obst, "aproximar", rng)
             t2 = c["baja"]
             t3 = self.linea(lado, c["q"], objetivo, objetivo - np.array([0, 0, sondeo]), c["R"], "sondear", off=off)
             t4 = self.linea(lado, c["q"], objetivo, c["p_pre"], c["R"], "retirar", off=off)
             if None in (t1, t3, t4):
+                continue
+            # bajando el dedo hasta 1.5 cm por debajo de la mesa (lo que puede bajar de más por la
+            # inclinación del cuerpo), el resto de la mano no puede tocar una bandeja: la izquierda,
+            # con los dedos inclinados, apoyaba el meñique en la pared de la azul (4.5 cm) junto a
+            # una diana y el índice no llegaba a la mesa (N1 s1, 2026-11-10)
+            k = min(len(t3.q_ruta) - 1, int(round((sobre + 0.015) / sondeo * (len(t3.q_ruta) - 1))))
+            self.mod.poner_mano(lado, preforma)
+            qi, qd = (t3.q_ruta[k], q_otro) if lado == "izq" else (q_otro, t3.q_ruta[k])
+            self.mod.poner(qi, qd)
+            if self.mod.holgura_bandejas(lado) < 0.003:
                 continue
             manos = {n: preforma for n in ("aproximar", "descender", "retirar")}
             ok, _, motivo = self.comprobar([t1, t2, t4], q_otro, manos)
@@ -539,6 +641,30 @@ mete el pulgar abierto 10 cm hacia la mesa y la bandeja). Al ELEVAR, la de la
                 return {"aproximar": t1, "descender": t2, "sondear": t3, "retirar": t4, "az": c["az"],
                         "elev": c["elev"], "objetivo": objetivo}, ""
         return None, "ningún toque pasa la comprobación"
+
+    def azs_guinada(self, lado, clase, guinada, tol_deg=12.0, sim=math.pi):
+        """Azimuts de la mano (grados, del más cercano al más lejano) que dejan `clase` con la
+        guiñada `guinada` (rad) si se alinea con los dedos al cerrar (encaja_en_mano)."""
+        paso = math.degrees(sim) if sim > 0 else 360.0
+        base = math.degrees(guinada + self.guinada_rel.get(clase, 0.0)) - \
+            float(self.deriva_giro.get(clase, {}).get(lado, 0.0))
+        azs = sorted({round(math.degrees(math.remainder(math.radians(base + k * paso + dt), 2 * math.pi)), 1)
+                      for k in range(int(round(360 / paso))) for dt in np.arange(-tol_deg, tol_deg + 1e-6, 2.5)},
+                     key=lambda a: abs(math.remainder(math.radians(a - base), math.radians(paso))))
+        return [a for a in azs if -95 <= a <= 95]
+
+    def soltable(self, lado, punto, obj, guinada, q_actual, tol_deg=12.0):
+        """¿Puede `lado` soltar `obj` en `punto` (x, y) dejándolo con la guiñada `guinada`?
+        Devuelve el error de guiñada (grados) del mejor azimut con IK, o None."""
+        otro = "der" if lado == "izq" else "izq"
+        azs = self.azs_guinada(lado, obj.clase, guinada, tol_deg, obj.simetria)
+        c, _ = self.suelta_ik(lado, tuple(punto), obj, 0.0, self.q_obs[lado], np.asarray(q_actual[otro], float),
+                              azs=azs)
+        if not c:
+            return None
+        base = azs[0] if azs else 0.0
+        return min(abs(math.degrees(math.remainder(math.radians(x["az"] - base), obj.simetria or 2 * math.pi)))
+                   for x in c)
 
     def punto_comun(self, obj, objetos, q_actual, separacion=0.10, receptora=None, hacia=0.03):
         """Sitio de la zona donde las DOS manos pueden coger `obj`, lejos de los demás objetos,
@@ -563,8 +689,24 @@ mete el pulgar abierto 10 cm hacia la mesa y la bandeja). Al ELEVAR, la de la
             if not rapido:
                 continue
             fant = replace(obj, centro=np.array([x, y, obj.centro[2]]))
+            # la receptora lo coge con la guiñada con la que se deja (entrega_guinada_deg, si la hay):
+            # al reorientar, la de ahora es justo la que esa mano no puede coger
+            gui_e = self._gui_entrega(obj.clase, receptora)
+            fant_rec = fant if (gui_e is None or receptora is None) else replace(fant, guinada=math.radians(gui_e))
             otro = {"izq": "der", "der": "izq"}
-            if all(self.agarre_ik(lado, fant, self.q_obs[lado], np.asarray(q_actual[otro[lado]], float))[0]
-                   for lado in C.LADOS):
-                return float(x), float(y)
+            if not all(self.agarre_ik(lado, fant_rec if lado == receptora else fant, self.q_obs[lado],
+                                      np.asarray(q_actual[otro[lado]], float))[0]
+                       for lado in C.LADOS):
+                continue
+            if gui_e is not None and receptora is not None:
+                # y la que entrega tiene que poder SOLTARLO ahí con esa guiñada (la mano izquierda
+                # no gira lo bastante en el centro de la mesa; un poco a su lado, sí)
+                da = otro[receptora]
+                cs, _ = self.agarre_ik(da, obj, self.q_obs[da], np.asarray(q_actual[receptora], float))
+                if not any(self.suelta_ik(da, (float(x), float(y)), fant,
+                                          math.remainder(obj.guinada - math.radians(c["az"]), 2 * math.pi),
+                                          c["q_pre"], np.asarray(q_actual[receptora], float), estricto=True)[0]
+                           for c in cs[:4]):
+                    continue
+            return float(x), float(y)
         return None

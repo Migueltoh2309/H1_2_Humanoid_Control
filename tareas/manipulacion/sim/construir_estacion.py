@@ -40,6 +40,7 @@ import numpy as np
 
 AQUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(AQUI))
+sys.path.insert(0, AQUI)
 from manip import cinematica as C  # noqa: E402
 from manip.cinematica import DORSO  # noqa: E402
 from manip.config import _leer, cargar, cargar_objetos  # noqa: E402
@@ -52,22 +53,7 @@ DESVIO = {"cabeceo": -1.8, "guinada": 1.2, "alabeo": 0.7, "dx": 0.006, "dy": -0.
 CAMS = ("robot_rgbd_camera", "robot_ir_left", "robot_ir_right")
 
 
-def _raiz_s2r():
-    """h1_2_sim2real/src/h1_2_sim2real (tareas/ puede ser un enlace al repo de GitHub)."""
-    candidatos = []
-    if os.environ.get("H12_S2R_COMUN"):
-        candidatos.append(os.path.join(os.path.dirname(os.environ["H12_S2R_COMUN"]), "src", "h1_2_sim2real"))
-    candidatos += [os.path.normpath(os.path.join(AQUI, "..", "..", "..", "h1_2_sim2real", "src", "h1_2_sim2real")),
-                   os.path.expanduser("~/humanoid_ws/src/h1_2_sim2real/src/h1_2_sim2real")]
-    for c in candidatos:
-        if os.path.isfile(os.path.join(c, "mjcf", "h1_2_escena_suelo.xml")):
-            return c
-    raise SystemExit("no encuentro h1_2_sim2real: source scripts/entorno.sh")
-
-
-S2R = _raiz_s2r()
-ESCENA_ROBOT = os.path.join(S2R, "mjcf", "h1_2_escena_suelo.xml")
-MALLAS = os.path.join(S2R, "meshes")
+from rutas import ESCENA_ROBOT, MALLAS, S2R  # noqa: E402,F401  (sin la tesis: el robot real solo necesita esto)
 
 
 def f(v):
@@ -111,15 +97,17 @@ def celdas_aruco(ident, diccionario="DICT_4X4_50"):
     return img < 128
 
 
-def aruco(padre, prefijo, ident, centro, ex, ey, lado, diccionario):
+def aruco(padre, prefijo, ident, centro, ex, ey, lado, diccionario, papel=None):
     """Marcador en el plano (ex, ey) con normal ex x ey, centro `centro` en el marco del
-    padre. Ejes como OpenCV: x a la derecha del marcador, y arriba, z hacia fuera. Placa
-    blanca con una celda de margen y, encima, las celdas negras fusionadas por filas."""
+    padre. Ejes como OpenCV: x a la derecha del marcador, y arriba, z hacia fuera. Papel
+    blanco de lado `papel` (por defecto, una celda de margen) y, encima, las celdas negras
+    fusionadas por filas."""
     ex, ey = np.asarray(ex, float), np.asarray(ey, float)
     ez = np.cross(ex, ey)
     cel = lado / 6.0
+    papel = lado + 2 * cel if papel is None else papel
     xy = np.concatenate([ex, ey])
-    caja(padre, f"{prefijo}_placa", centro + 0.0005 * ez, [lado / 2 + cel, lado / 2 + cel, 0.0005],
+    caja(padre, f"{prefijo}_placa", centro + 0.0005 * ez, [papel / 2, papel / 2, 0.0005],
          "aruco_blanco", xy)
     negras = celdas_aruco(ident, diccionario)
     k = 0
@@ -254,8 +242,14 @@ def brazos_keyframe(arbol, cfg):
         key.set("qpos", f(qpos))          # el control interno del simulador sostiene este qpos
 
 
-def construir(nivel, semilla, cfg, objetos, desvio=DESVIO, nombre=None, salida=SALIDA):
-    est = Estacion(cfg)
+def sin_bandejas(nivel, cfg):
+    """Nivel 1 sin bandejas en la mesa (dianas.bandejas: false; así en las fotos de 2026-11-11)."""
+    return nivel == 1 and not cfg.get("dianas", {}).get("bandejas", True)
+
+
+def construir(nivel, semilla, cfg, objetos, desvio=DESVIO, nombre=None, salida=SALIDA, bandejas=None):
+    """`bandejas` None: las del nivel (ver sin_bandejas)."""
+    est = Estacion(cfg, bandejas=(not sin_bandejas(nivel, cfg)) if bandejas is None else bandejas)
     rng = np.random.default_rng(1000 * nivel + semilla)
     arbol = ET.parse(ESCENA_ROBOT)
     r = arbol.getroot()
@@ -304,11 +298,17 @@ def construir(nivel, semilla, cfg, objetos, desvio=DESVIO, nombre=None, salida=S
     mat("tablero", rgb("tablero"))
     mat("patas", rgb("canto"))
     mat("cinta_zona", rgb("cinta_zona"))
-    mat("bandeja", "0.30 0.32 0.34 1")
+    for letra in LETRAS:
+        cb_ = est.bandeja_color[letra]
+        mat(f"bandeja_{letra}", f"{cb_[0]} {cb_[1]} {cb_[2]} 1")
     mat("aruco_blanco", "0.97 0.97 0.97 1")
     mat("aruco_negro", "0.03 0.03 0.03 1")
-    mat("diana", "1.0 0.45 0.05 1")
+    cd_ = cfg["dianas"].get("color", [1.0, 0.45, 0.05])
+    mat("diana", f"{cd_[0]} {cd_[1]} {cd_[2]} 1")
     mat("negro", "0.05 0.05 0.05 1")
+    # la cruz del nivel 4: negra sobre un tablero claro; sobre la mesa negra real, cinta blanca
+    cz = amb.get("cruz") or ([0.05] * 3 if sum(amb["tablero"]) > 1.5 else [0.95] * 3)
+    mat("cruz", f"{cz[0]} {cz[1]} {cz[2]} 1")
     for n, o in objetos.items():
         mat(f"obj_{n}", f"{o['color'][0]} {o['color'][1]} {o['color'][2]} 1")
     vis = r.find("visual")
@@ -333,7 +333,7 @@ def construir(nivel, semilla, cfg, objetos, desvio=DESVIO, nombre=None, salida=S
         centro, normal = DORSO[lado]
         ey = np.array([1.0, 0.0, 0.0])                    # arriba del marcador = hacia los dedos
         ex = np.cross(ey, normal)
-        aruco(b, f"aruco_{lado}", ac["mano"][lado], centro, ex, ey, ac["lado"], ac["diccionario"])
+        aruco(b, f"aruco_{lado}", ac["mano"][lado], centro, ex, ey, ac["lado"], ac["diccionario"], ac.get("papel"))
         marcadores.append({"id": ac["mano"][lado], "cuerpo": cuerpo, "centro": centro.tolist(),
                            "R": np.column_stack([ex, ey, normal]).tolist()})
 
@@ -368,6 +368,23 @@ def construir(nivel, semilla, cfg, objetos, desvio=DESVIO, nombre=None, salida=S
          "patas", colision=True, rgba="0 0 0 0", group="3")
     caja(wb, "tablero_placa", [t.cx, t.cy, zm - placa / 2 + 0.0001], [t.fondo / 2, t.ancho / 2, placa / 2],
          "tablero")
+    rb = cfg["mesa"].get("reborde")
+    if rb:          # labio alrededor del tablero (la mesa real lo tiene)
+        ha, wa = float(rb["alto"]), float(rb["ancho"])
+        for k, (px, py, lx, ly) in enumerate((
+                (t.cx - t.fondo / 2 + wa / 2, t.cy, wa, t.ancho), (t.cx + t.fondo / 2 - wa / 2, t.cy, wa, t.ancho),
+                (t.cx, t.cy + t.ancho / 2 - wa / 2, t.fondo, wa), (t.cx, t.cy - t.ancho / 2 + wa / 2, t.fondo, wa))):
+            caja(wb, f"reborde_{k}", [px, py, zm + ha / 2], [lx / 2, ly / 2, ha / 2], "patas", colision=True)
+    asas = cfg["mesa"].get("asas")
+    if asas:        # asas del carrito: un poste en cada esquina y el tubo a lo largo del fondo
+        ya, (xa0, xa1), ha, tb = float(asas["y"]), asas["x_desde_borde"], float(asas["alto"]), float(asas["tubo"])
+        xa0, xa1 = est.x_borde + xa0, est.x_borde + xa1
+        for sy_ in (1, -1):
+            for j, xx in enumerate((xa0, xa1)):
+                caja(wb, f"asa_{sy_ + 1}_poste{j}", [xx, sy_ * ya, zm + ha / 2], [tb / 2, tb / 2, ha / 2], "patas",
+                     colision=True)
+            caja(wb, f"asa_{sy_ + 1}_tubo", [(xa0 + xa1) / 2, sy_ * ya, zm + ha - tb / 2],
+                 [(xa1 - xa0) / 2 + tb / 2, tb / 2, tb / 2], "patas", colision=True)
     for k, (px, py) in enumerate(t.esquinas()):
         sx, sy = -np.sign(px - t.cx), -np.sign(py - t.cy)
         caja(wb, f"pata_{k}", [px + 0.04 * sx, py + 0.04 * sy, (zm - gr) / 2], [0.02, 0.02, (zm - gr) / 2],
@@ -377,19 +394,22 @@ def construir(nivel, semilla, cfg, objetos, desvio=DESVIO, nombre=None, salida=S
     for k, (px, py, lx, ly) in enumerate((
             (zr.cx - zr.fondo / 2, zr.cy, a_cinta, zr.ancho), (zr.cx + zr.fondo / 2, zr.cy, a_cinta, zr.ancho),
             (zr.cx, zr.cy + zr.ancho / 2, zr.fondo, a_cinta), (zr.cx, zr.cy - zr.ancho / 2, zr.fondo, a_cinta))):
-        caja(wb, f"zona_{k}", [px, py, zm + 0.0003], [lx / 2, ly / 2, 0.0003], "cinta_zona")
-    lb, hb, ep = est.bandeja_lado, est.bandeja_borde, cfg["bandejas"]["espesor_pared"]
-    for letra in LETRAS:
+        if cfg["zona_recogida"].get("cinta", True):
+            caja(wb, f"zona_{k}", [px, py, zm + 0.0003], [lx / 2, ly / 2, 0.0003], "cinta_zona")
+    lb, ep = est.bandeja_lado, cfg["bandejas"]["espesor_pared"]
+    for letra in [k for k in LETRAS if k in est.bandejas]:
         b = est.bandejas[letra]
+        hb = est.bandeja_alto[letra]
         cb = ET.SubElement(wb, "body", {"name": f"bandeja_{letra}", "pos": f([b.cx, b.cy, zm])})
-        caja(cb, f"bandeja_{letra}_fondo", [0, 0, 0.002], [lb / 2, lb / 2, 0.002], "bandeja", colision=True)
+        caja(cb, f"bandeja_{letra}_fondo", [0, 0, 0.002], [lb / 2, lb / 2, 0.002], f"bandeja_{letra}", colision=True)
         for k, (px, py, lx, ly) in enumerate(((lb / 2 - ep / 2, 0, ep, lb), (-lb / 2 + ep / 2, 0, ep, lb),
                                               (0, lb / 2 - ep / 2, lb, ep), (0, -lb / 2 + ep / 2, lb, ep))):
-            caja(cb, f"bandeja_{letra}_pared{k}", [px, py, hb / 2], [lx / 2, ly / 2, hb / 2], "bandeja",
+            caja(cb, f"bandeja_{letra}_pared{k}", [px, py, hb / 2], [lx / 2, ly / 2, hb / 2], f"bandeja_{letra}",
                  colision=True)
     ex_t, ey_t = np.array([0.0, -1.0, 0.0]), np.array([1.0, 0.0, 0.0])   # leíbles desde el robot
     for ident, (px, py) in est.aruco_esquinas.items():
-        aruco(wb, f"aruco_t{ident}", ident, np.array([px, py, zm]), ex_t, ey_t, ac["lado"], ac["diccionario"])
+        aruco(wb, f"aruco_t{ident}", ident, np.array([px, py, zm]), ex_t, ey_t, ac["lado"], ac["diccionario"],
+              ac.get("papel"))
         marcadores.append({"id": int(ident), "cuerpo": "world", "centro": [px, py, zm],
                            "R": np.column_stack([ex_t, ey_t, np.cross(ex_t, ey_t)]).tolist()})
 
@@ -398,20 +418,37 @@ def construir(nivel, semilla, cfg, objetos, desvio=DESVIO, nombre=None, salida=S
            "cruz": None, "aruco": marcadores}
     if nivel == 1:
         dcfg = cfg["dianas"]
-        dianas = []
-        for _ in range(10000):
-            x = rng.uniform(zr.cx - zr.fondo / 2 + 0.02, zr.cx + zr.fondo / 2 - 0.02)
-            y = rng.uniform(zr.cy - zr.ancho / 2 + 0.02, zr.cy + zr.ancho / 2 - 0.02)
-            if all(math.hypot(x - a, y - b) >= dcfg["separacion_min"] for a, b in dianas):
-                dianas.append((x, y))
-            if len(dianas) == 4:
-                break
-        for k, (x, y) in enumerate(dianas):
-            ET.SubElement(wb, "geom", {"name": f"diana_{k}", "type": "cylinder", "pos": f([x, y, zm + 0.0003]),
-                                       "size": f([dcfg["diametro"] / 2, 0.0003]), "material": "diana",
-                                       "contype": "0", "conaffinity": "0", "group": "2"})
-            for j, (lx, ly) in enumerate(((0.016, 0.0015), (0.0015, 0.016))):
-                caja(wb, f"diana_{k}_cruz{j}", [x, y, zm + 0.0007], [lx / 2, ly / 2, 0.0001], "negro")
+        rd = est.zona_dianas
+        if semilla == dcfg.get("semilla_foto", -1) and dcfg.get("foto"):
+            # las de la foto del laboratorio (x desde el borde cercano, y), con su giro aproximado
+            dianas = [(est.x_borde + xb, y) for xb, y in dcfg["foto"]]
+            giros = [math.radians(a) for a in (-36, 44, 46, -34)][:len(dianas)]
+        else:
+            dianas = []
+            for _ in range(10000):
+                mg = (dcfg["largo"] / 2 if dcfg.get("forma") == "x" else dcfg["diametro"] / 2) + 0.015
+                x = rng.uniform(rd.cx - rd.fondo / 2 + mg, rd.cx + rd.fondo / 2 - mg)
+                y = rng.uniform(rd.cy - rd.ancho / 2 + mg, rd.cy + rd.ancho / 2 - mg)
+                if all(math.hypot(x - a, y - b) >= dcfg["separacion_min"] for a, b in dianas):
+                    dianas.append((x, y))
+                if len(dianas) == 4:
+                    break
+            giros = [rng.uniform(0, math.pi / 2) for _ in dianas]
+        for k, ((x, y), g) in enumerate(zip(dianas, giros)):
+            if dcfg.get("forma", "disco") == "x":
+                # dos tiras de cinta de papel cruzadas a 90 grados, giradas g (una algo encima de la otra)
+                L, w = dcfg["largo"], dcfg["ancho_cinta"]
+                for j, a in enumerate((g, g + math.pi / 2)):
+                    ex = [math.cos(a), math.sin(a), 0.0]
+                    ey = [-math.sin(a), math.cos(a), 0.0]
+                    caja(wb, f"diana_{k}_cinta{j}", [x, y, zm + 0.0002 + 0.0002 * j], [L / 2, w / 2, 0.0001],
+                         "diana", xyaxes=ex + ey)
+            else:
+                ET.SubElement(wb, "geom", {"name": f"diana_{k}", "type": "cylinder", "pos": f([x, y, zm + 0.0003]),
+                                           "size": f([dcfg["diametro"] / 2, 0.0003]), "material": "diana",
+                                           "contype": "0", "conaffinity": "0", "group": "2"})
+                for j, (lx, ly) in enumerate(((0.016, 0.0015), (0.0015, 0.016))):
+                    caja(wb, f"diana_{k}_cruz{j}", [x, y, zm + 0.0007], [lx / 2, ly / 2, 0.0001], "negro")
         geo["dianas"] = [[x, y, zm] for x, y in dianas]
     if nivel >= 2:
         # nivel 4: la cruz va en el CENTRO DEL TABLERO (sec. 4), que cae dentro de la zona
@@ -437,7 +474,7 @@ def construir(nivel, semilla, cfg, objetos, desvio=DESVIO, nombre=None, salida=S
     if nivel == 4:
         c = cfg["cruz_n4"]
         for j, (lx, ly) in enumerate(((c["largo"], c["ancho"]), (c["ancho"], c["largo"]))):
-            caja(wb, f"cruz_{j}", [t.cx, t.cy, zm + 0.0003], [lx / 2, ly / 2, 0.0003], "negro")
+            caja(wb, f"cruz_{j}", [t.cx, t.cy, zm + 0.0003], [lx / 2, ly / 2, 0.0003], "cruz")
         geo["cruz"] = [t.cx, t.cy, zm]
 
     # el keyframe de pie solo trae el qpos del robot: MuJoCo rellenaría con CEROS el de los

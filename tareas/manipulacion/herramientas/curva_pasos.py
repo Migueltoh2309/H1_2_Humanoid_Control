@@ -45,34 +45,21 @@ def log(s):
 
 
 class PiesSim:
-    """Verdad de terreno de los pies (solo simulador): /sim/ground_truth/*_ankle_roll_link."""
+    """Verdad de terreno de los pies (solo simulador): RobotMujoco.verdad(*_ankle_roll_link)."""
 
-    def __init__(self):
-        import rclpy
-        from geometry_msgs.msg import PoseStamped
-        from rclpy.executors import SingleThreadedExecutor
-        if not rclpy.ok():
-            rclpy.init()
-        self.nodo = rclpy.create_node("manip_pies")
-        self.p = {}
-        for lado in ("left", "right"):
-            self.nodo.create_subscription(
-                PoseStamped, f"/sim/ground_truth/{lado}_ankle_roll_link",
-                lambda m, k=lado: self.p.__setitem__(k, np.array([m.pose.position.x, m.pose.position.y])), 5)
-        self.ex = SingleThreadedExecutor()
-        self.ex.add_node(self.nodo)
-        self.hilo = threading.Thread(target=self.ex.spin, daemon=True)
-        self.hilo.start()
+    def __init__(self, robot):
+        self.robot = robot
 
     def cerrar(self):
-        import rclpy
-        self.ex.shutdown()
-        self.hilo.join(timeout=2.0)
-        self.nodo.destroy_node()
-        rclpy.try_shutdown()
+        pass
 
     def leer(self):
-        return {k: v.copy() for k, v in self.p.items()}
+        out = {}
+        for lado in ("left", "right"):
+            v = self.robot.verdad(f"{lado}_ankle_roll_link")
+            if v is not None:
+                out[lado] = np.asarray(v[0][:2], float)
+        return out
 
 
 class CentroMasas:
@@ -119,6 +106,7 @@ def main():
     ap.add_argument("--lado", choices=C.LADOS, default="izq")
     ap.add_argument("--duraciones", type=float, nargs="+", default=[30.0, 20.0, 10.0, 8.0])
     ap.add_argument("--permitir-5s", action="store_true", help="añade 5 s (solo para esta medida)")
+    ap.add_argument("--visor", action="store_true", help="(simulador) abre el visor de MuJoCo")
     ap.add_argument("--escena", default=os.path.join(RAIZ, "sim", "estaciones", "estacion_n0_s0.xml"),
                     help="MJCF para el centro de masas (el de la estación)")
     a = ap.parse_args()
@@ -130,14 +118,11 @@ def main():
     poses = _leer(os.path.join(RAIZ, "config", "poses.yaml"))
     duraciones = sorted(set(a.duraciones + ([5.0] if a.permitir_5s else [])), reverse=True)
     cfg_brazo["duracion_min"] = min(duraciones)       # esta herramienta mide justo eso
-    IO.iniciar_dds(a.sim, a.iface)
-    estado = IO.Estado()
-    if not estado.esperar():
-        sys.exit("no llega rt/lowstate")
-    fsm = IO.LectorFsm()
+    from manip.conexion import conectar
+    robot, estado, fsm = conectar(a.sim, a.iface, escena=a.escena, visor=a.visor, log=log)
     if fsm.leer() != 201:
         sys.exit("el robot tiene que estar en FSM 201")
-    pies = PiesSim() if a.sim else None
+    pies = PiesSim(robot) if a.sim else None
     cm = CentroMasas(a.escena)
     obs = {lado: np.array(poses["observacion"][lado]) for lado in C.LADOS}
     q_alc = pose_alcance(a.lado, cfg)
@@ -145,7 +130,7 @@ def main():
     if not IO.confirmar("CURVA", a.sim, log):
         sys.exit("cancelado")
     q_ini = {lado: estado.brazo(lado) for lado in C.LADOS}
-    brazo = Brazo(estado, cfg_brazo)
+    brazo = Brazo(estado, cfg_brazo, robot=robot)
     vig = Vigilante(estado, fsm, brazo)
     filas = []
     try:
@@ -217,6 +202,8 @@ def main():
         brazo.parar()
         if pies:
             pies.cerrar()
+        if robot is not None:
+            robot.cerrar()
     seguras = [f["duracion_s"] for f in filas if not f["cortado"] and not f["pasos"] and f["giro_max_deg"] <= 2.0]
     t_min = min(seguras) if seguras else None
     res = {"fecha": time.strftime("%Y%m%d_%H%M%S"), "sim": a.sim, "lado": a.lado, "filas": filas,

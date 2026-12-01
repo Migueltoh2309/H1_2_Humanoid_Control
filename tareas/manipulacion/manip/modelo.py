@@ -50,6 +50,7 @@ class Modelo:
         # entorno: lo que no es el robot (mesa, patas, bandejas, objetos), sin el suelo
         self.g_entorno = [g for g in de(lambda n, b: b not in robot) if (m.geom(g).name or "") != "suelo"]
         self.g_mesa = [g for g in self.g_entorno if (m.geom(g).name or "").startswith(("tablero", "bandeja"))]
+        self.g_bandejas = [g for g in self.g_entorno if (m.geom(g).name or "").startswith("bandeja")]
         self._ft = np.zeros(6)
         # vértices (marco del geom) de las mallas de colisión de los brazos: distancia exacta
         # a las cajas de la mesa y las bandejas
@@ -177,6 +178,11 @@ class Modelo:
                 if k is not None:
                     out[k] = min(out[k], float(c.dist))
         return out
+
+    def holgura_bandejas(self, lado):
+        """Distancia mínima (m, con signo) del brazo `lado` a las bandejas solas (sin el tablero).
+        Llamar antes a poner()."""
+        return self._dist_cajas(lado, self.g_bandejas)
 
     def punto_cuerpo(self, nombre):
         b = self.m.body(nombre).id

@@ -1,0 +1,84 @@
+# Bloque CUERPO (manip/cuerpo.py + manip/equilibrio.py): el robot en MODO DEBUG (L2+R2), colgado del
+# arnés del laboratorio. Publicamos rt/lowcmd de cuerpo entero; rt/arm_sdk lo mezclamos nosotros.
+# modo: debug -> este bloque; fsm201 -> como antes (control interno de Unitree + arm_sdk).
+modo: debug
+hz: 500.0                       # rt/lowcmd
+mode_machine: 6                 # H1-2 del laboratorio (rt/lowstate, 2026-11-11); el control usa el del lowstate
+
+# Masa del torso con las dos baterías (URDF de Unitree: 17.789; la referencia h1_2_sim_mujoco usa
+# 27.789). El simulador la pone al robot y el equilibrio la usa en su modelo.
+masa_torso: 27.789
+
+# Postura de pie: rodillas dobladas 0.46 rad (26 grados; la de Unitree, unitree_rl_gym, es 0.36 = 21:
+# el usuario las quiere un poco más dobladas, 2026-11-12), con el torso derecho (cadera + rodilla +
+# tobillo = 0). Orden de las piernas: cadera guiñada, cabeceo,
+# alabeo, rodilla, tobillo cabeceo, alabeo (izquierda y luego derecha).
+postura_piernas: [0.0, -0.20, 0.0, 0.46, -0.26, 0.0, 0.0, -0.20, 0.0, 0.46, -0.26, 0.0]
+cintura: 0.0
+# Ganancias de las piernas: las de deploy_real de Unitree (tobillos 40), con más amortiguamiento en
+# cadera y rodilla para estar quieto (el modo cadera-rodilla se excitaba con kd 2.5 / 4).
+kp_piernas: [200, 200, 200, 300, 40, 40, 200, 200, 200, 300, 40, 40]
+kd_piernas: [5, 5, 5, 8, 2, 2, 5, 5, 5, 8, 2, 2]
+kp_cintura: 200.0
+kd_cintura: 5.0
+# Brazos mientras no manda arm_sdk (los de h1_2_juntas: kp 100, kd 2) y su postura de reposo (la
+# de observación del keyframe de pie)
+kp_brazos: [100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100]
+kd_brazos: [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+brazos_reposo:
+  izq: [-0.1, 0.4, 0.0, 0.1, 0.0, 0.0, 0.0]
+  der: [-0.1, -0.4, 0.0, 0.1, 0.0, 0.0, 0.0]
+# El robot arranca con los brazos COLGANDO (amortiguados). brazos_al_final: primero las piernas
+# (colgado), bajar la grúa, DE PIE estable t_espera_brazos s y solo entonces los brazos (colgado,
+# moverlos balancea el cuerpo en el cable; de pie lo recoge el equilibrio). false: los brazos antes que
+# las piernas, colgado. Suben a la de reposo por estos puntos (brazo izquierdo; el derecho en espejo),
+# t_tramo_brazos s cada tramo,
+# SIN ir hacia delante mientras la mano está a la altura de la mesa: se abren hacia el lado colgando
+# (alabeo 1.0), doblan el codo en ese plano lateral y solo entonces entran a la de reposo, ya por
+# encima del tablero. Con el modelo (2026-11-11): mientras algún punto de la mano está por debajo del
+# tablero + 5 cm no pasa de x 0.13 m (borde de la mesa en 0.19); holgura >= 4 cm con la mesa, el
+# cuerpo y el otro brazo aunque el brazo caiga 0.08 rad de alabeo. La recta directa barría el borde
+# (-2.9 cm). Si ya están en reposo, va directo.
+brazos_subida:
+  - [0.0, 1.0, 0.0, 1.5, 0.0, 0.0, 0.0]
+  - [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+t_tramo_brazos: 2.0
+brazos_al_final: true
+t_espera_brazos: 2.0            # s de pie y estable antes de subir los brazos
+
+# Equilibrio (manip/equilibrio.py). Estrategia de tobillo sobre la inclinación del centro de masas
+# respecto de la que daría la postura nominal: par = K (e + integral) + D de/dt, por tobillo.
+# Barrido en el simulador (2026-11-10, dos brazos extendidos al frente): K 800 / D 100 deja el
+# cabeceo en +-0.5 grados y la pelvis en +-1.5 mm; aguanta 20 ms de retardo y +-3 kg de error en el
+# torso. Con K <= 600 el modo cadera-rodilla crece; con la gravedad calculada en la postura medida
+# (en vez de la nominal) también.
+imu_kp: 800.0                   # N m/rad por tobillo
+imu_kd: 100.0                   # N m s/rad
+imu_t_integral: 2.0             # s
+imu_max_deg: 5.0                # tope de la integral
+imu_factor_alabeo: 0.5          # el alabeo lo sostiene sobre todo la separación de los pies
+par_imu_max: 60.0               # N m (tobillo cabeceo: 60 de par máximo)
+fc_derivada_hz: 15.0
+gravedad: nominal
+inclinacion_ref_deg: [0.0, 0.0]
+# Apoyo: el contacto de los pies se detecta por el par de las rodillas (30 % del de pie, 0.2 s) y
+# la ayuda de equilibrio entra en rampa
+umbral_contacto: 0.3
+rampa_apoyo: 1.5
+t_postura: 3.0                  # s, de la postura colgada a la de pie (mínima sacudida)
+# "FSM 201" solo mientras la inclinación y el centro de presiones estén dentro de esto
+inclinacion_max_deg: 3.0
+cop_max: 0.8                    # fracción del semipié
+
+# Arnés (solo simulador: sim/arnes.py, portado de h1_2_sim_mujoco). El robot arranca colgado con los
+# pies 5 cm por encima del suelo; el operador baja la grúa despacio hasta dejar el cable flojo.
+arnes:
+  simular: true
+  alto_colgado: 0.05            # m
+  # colgado del cuello el cuerpo se inclina y se va bajo la polea: aterrizaba 6.5 cm más atrás que el
+  # keyframe de pie (d 16.5 cm en vez de 10: la cruz del N4 quedaba fuera de alcance). En el
+  # laboratorio se coloca la grúa para que el robot quede en su sitio; aquí se cuelga adelantado
+  adelanto_x: 0.024             # m (colgado con los brazos ABAJO y enderezado, rodillas a 0.46: d 9.7 cm;
+                                # 0.017 con rodillas a 0.36; 0.055 con los brazos arriba)
+  bajada_vel: 0.01              # m/s (a 2-4 cm/s el aterrizaje balancea el cuerpo hasta 10 grados)
+  holgura_final: 0.03           # m de cable flojo (sigue enganchado, de seguridad)

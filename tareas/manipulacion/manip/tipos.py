@@ -90,6 +90,7 @@ class Agarre:
     tolerancia_m: float = 0.0       # error de posición que tolera la preforma (6.4.1)
     previo: Optional[List[int]] = None   # paso antes del cierre (lateral: oponer el pulgar)
     suelta: Optional[List[int]] = None   # postura al soltar (si no, la preforma)
+    suelta_mesa: Optional[List[int]] = None   # al soltar sobre la mesa (cambio de mano), si es otra
 
 
 @dataclass

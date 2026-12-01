@@ -48,6 +48,7 @@ class Supervisor:
         self.sobre_corte = {lado: 0 for lado in C.LADOS}
         self.tapada = 0
         self.giro_simulado = None          # (instante, grados): prueba del hito 3
+        self.mesa_medida = False
         self.terminados = []
 
     # ------------------------------------------------------------ vigilancia (cada ciclo)
@@ -109,7 +110,7 @@ class Supervisor:
                 self.log(f"  (al_estado: {e})")
 
     # ------------------------------------------------------------ mano
-    def _mano(self, lado, accion, ag=None):
+    def _mano(self, lado, accion, ag=None, en_mesa=False):
         # en el simulacro la mano SÍ se mueve (abre y cierra en el aire: el brazo no se publica)
         m = self.manos[lado]
         if accion == "preforma":
@@ -122,7 +123,7 @@ class Supervisor:
             m.mover(ag.cierre)
         elif accion == "soltar":
             # a la preforma (abrir del todo mete el pulgar en la mesa) o a la postura de suelta propia
-            m.preforma(ag.suelta or ag.preforma)
+            m.preforma((en_mesa and ag.suelta_mesa) or ag.suelta or ag.preforma)
         elif accion == "reposo":
             # lejos de la mesa: todo abierto y el pulgar recogido a lo largo de la mano (como al
             # empezar). Con la preforma en la observación el pulgar cuelga 9 cm, tapa la bandeja y
@@ -130,6 +131,29 @@ class Supervisor:
             m.mover(REPOSO_MANO)
 
     # ------------------------------------------------------------ percepción
+    def medir_mesa(self, f):
+        """Los ArUco de las esquinas del tablero (IR1 + profundidad) -> dónde está la mesa de verdad
+        respecto del torso: bandejas, zona y tablero se recolocan (Estacion.ajustar)."""
+        from . import calibracion as CAL
+        ac = self.est.cfg["aruco"]
+        try:
+            img = f.ir if f.ir is not None else f.color
+            d = CAL.detectar(img, f.K_prof, float(ac["lado"]), CAL.detector(ac["diccionario"]),
+                             set(self.est.aruco_esquinas))
+        except Exception as e:          # noqa: BLE001
+            self.log(f"mesa: no se pudieron buscar los ArUco ({e})")
+            return
+        medidos = {}
+        for i, m in d.items():
+            c = CAL.centro_3d(m["esquinas"], f.prof, f.K_prof)
+            if c is not None:
+                medidos[int(i)] = self.percep.T[:3, :3] @ c + self.percep.T[:3, 3]
+        r = self.est.ajustar(medidos, log=self.log)
+        self.reg.evento("mesa_medida", marcadores=sorted(medidos), ajuste=r)
+        if r is not None:
+            self.log(f"mesa medida con {len(medidos)} ArUco: desplazada ({1000 * r[0]:+.1f}, {1000 * r[1]:+.1f}) mm "
+                     f"y {r[2]:+.2f} grados respecto de la config (residuo {r[3]:.1f} mm)")
+
     def observar(self, nombre="observar"):
         """Brazos en la pose de observación, quietos; N fotogramas fusionados."""
         self.estado_sup("OBSERVAR")
@@ -147,6 +171,9 @@ class Supervisor:
             q = self.estado.q()
             fs.append(replace(f, q_brazos=np.concatenate([q[13:20], q[20:27]])))
             self.comprobar()
+        if not self.mesa_medida:
+            self.mesa_medida = True
+            self.medir_mesa(fs[-1])
         lista = self.percep(fs)
         self.ultimo_fotograma = fs[-1]
         self.reg.imagen(nombre, fs[-1].color if fs[-1].color is not None else fs[-1].ir)
@@ -183,6 +210,22 @@ class Supervisor:
         recién dejado no contaba como colocado (nivel 3 s1, 2026-10-15)."""
         return {k for k, b in self.est.bandejas.items()
                 if any(b.contiene(o.centro[0], o.centro[1], margen=0.015) for o in lista.objetos)}
+
+    def esperar_mano_abierta(self, lado, t_max=5.0):
+        """Tras mandar soltar: al menos t_soltar y hasta que los dedos dejan de moverse (máximo t_max).
+        A velocidad 150 la mano tarda ~4 s en abrir: retirando a los 1.5 s los dedos aún medio
+        cerrados enganchaban el cilindro (8 cm de alto) y lo tumbaban en la mesa (N3, 2026-11-10)."""
+        self.esperar(self.cfg["t_soltar"])
+        if self.simulacro:
+            return
+        t0 = time.monotonic()
+        ant = self.manos[lado].angulos()
+        while time.monotonic() - t0 < t_max - self.cfg["t_soltar"]:
+            self.esperar(0.3)
+            a = self.manos[lado].angulos()
+            if np.max(np.abs(a - ant)) < 8:
+                return
+            ant = a
 
     # ------------------------------------------------------------ un objeto
     def ejecutar(self, p, R0):
@@ -230,7 +273,7 @@ class Supervisor:
             # sin agarre: soltar (preforma), subir por la misma recta y volver a observar
             self.log(f"  {clase}: la mano no lo tiene ({det.get('tocan')}); se retira")
             self._mano(lado, "soltar", ag)
-            self.esperar(self.cfg["t_soltar"])
+            self.esperar_mano_abierta(lado)
             self.estado_sup("ELEVAR", clase)
             ir("elevar", sube.q_ruta)
             self._mano(lado, "reposo")
@@ -258,7 +301,7 @@ class Supervisor:
                     ir("descender", sube.q_ruta[::-1])
                 self.comp.poner_carga(lado, 0.0)
                 self._mano(lado, "soltar", ag)
-                self.esperar(self.cfg["t_soltar"])
+                self.esperar_mano_abierta(lado)
                 if bajado:
                     self.estado_sup("ELEVAR", clase)
                     ir("elevar", sube.q_ruta)
@@ -295,8 +338,8 @@ class Supervisor:
         self.estado_sup("BAJAR", clase)
         ir("bajar", baja_s.q_ruta)
         self.estado_sup("SOLTAR", clase)
-        self._mano(lado, "soltar", ag)
-        self.esperar(self.cfg["t_soltar"])
+        self._mano(lado, "soltar", ag, en_mesa=not isinstance(p.bandeja, str))
+        self.esperar_mano_abierta(lado)
         self.comp.poner_carga(lado, 0.0)
         self.estado_sup("RETIRAR", clase)
         ir("retirar", retira.q_ruta)
@@ -319,10 +362,15 @@ class Supervisor:
     def elegir(self, lista, pendientes, intentos, cambio_mano):
         """El siguiente plan: primero los objetos que su mano coge directamente (los cercanos
         antes: dejan sitio); si ninguno y se permite, el cambio de mano por la mesa (nivel 3):
-        la mano del lado del objeto lo deja en un sitio libre al alcance de las dos."""
+        la mano del lado del objeto lo deja en un sitio libre al alcance de las dos.
+
+        También en el nivel 2, REORIENTAR: si la mano de su bandeja no lo puede coger por cómo
+        está girado (el prisma tumbado con los dedos hacia fuera: sin IK), la otra mano lo deja
+        en la mesa girado para que la propia lo coja de frente, y esa lo lleva a su bandeja."""
         cands = [o for o in lista.objetos if o.clase in pendientes and o.confianza >= self.cfg["conf_min"]
                  and intentos[o.clase] < self.cfg["intentos_max"] and self.en_zona(o)]
         cands.sort(key=lambda o: o.centro[0])
+        reorientar = []
         for o in cands:
             mano = self.est.lado_bandeja(self.cat[o.clase]["bandeja"])
             # directo solo desde el lado de su bandeja (con una franja central): cruzando la línea
@@ -334,11 +382,13 @@ class Supervisor:
             if p.ok:
                 return p, "directo"
             self.log(f"  {o.clase}: sin plan directo con la mano {mano} ({p.motivo[:90]})")
+            if p.motivo.startswith("agarre imposible"):
+                reorientar.append(o)
         if not cambio_mano:
             for o in cands:
-                intentos[o.clase] += 1
-            return None, ""
-        for o in cands:
+                if o not in reorientar:
+                    intentos[o.clase] += 1
+        for o in (cands if cambio_mano else reorientar):
             mano = self.est.lado_bandeja(self.cat[o.clase]["bandeja"])
             otra = "der" if mano == "izq" else "izq"
             q = {lado: self.brazo.consigna(lado) for lado in C.LADOS}
@@ -412,6 +462,10 @@ class Supervisor:
         cada uno), observando de nuevo tras cada paso."""
         cruz = np.array([self.est.tablero.cx, self.est.tablero.cy])
         t0 = time.monotonic()
+        # sobre la cruz (en la línea media) cada mano gira poco: con el alabeo del hombro hacia dentro
+        # hasta 0.25 rad (no 0.10) la suelta llega a azimut 0 y cubre las guiñadas finales de 80-100
+        # grados (mapa de IK 2026-11-10). Los choques los sigue comprobando el modelo
+        self.plan.lim = {ld: C.limites(ld, float(self.cfg.get("n4_alabeo_hombro", 0.10))) for ld in C.LADOS}
         lista, R0 = self.observar("inicio")
         # la cruz, con la cámara (antes de tapar nada): objetivo y objeto medidos con la misma cámara
         from .dianas import detectar_cruz
@@ -433,6 +487,7 @@ class Supervisor:
                         objetivo_deg=math.degrees(objetivo), cruz=cruz)
         self.log(f"{clase}: guiñada {math.degrees(o.guinada):.0f} -> objetivo {math.degrees(objetivo):.0f} "
                  f"(módulo {math.degrees(sim):.0f}), cruz en ({cruz[0]:.3f}, {cruz[1]:+.3f})")
+        n_entregas = 0
         for paso in range(pasos_max):
             if time.monotonic() - t0 > t_max:
                 break
@@ -442,35 +497,67 @@ class Supervisor:
                     err_pos <= self.cfg["n4_tol_pos"]:
                 break
             self.estado_sup("PLANIFICAR", clase)
-            p = None
-            signo = 1.0 if falta >= 0 else -1.0
-            giros = [falta] + ([-falta] if abs(abs(falta) - sim / 2) < 1e-3 else []) + \
-                [signo * math.radians(a) for a in (60, 45, 30) if math.radians(a) < abs(falta)]
-            if abs(falta) <= math.radians(self.cfg["n4_tol_giro_deg"]):
-                giros = [falta]                 # solo falta centrarlo
-            for g in giros:
-                for mano in sorted(C.LADOS, key=lambda ld: abs(o.centro[1] - (0.1 if ld == "izq" else -0.1))):
-                    q = {ld: self.brazo.consigna(ld) for ld in C.LADOS}
-                    otros = [x for x in lista.objetos if x is not o]
-                    p = self.plan.planificar(o, q, bandeja=tuple(cruz), mano=mano, otros=otros, plano=lista.plano_mesa,
-                                             giro=g)
-                    self.reg.evento("plan", objeto=clase, ok=p.ok, motivo=p.motivo, mano=mano,
-                                    giro_deg=math.degrees(g))
-                    if p.ok:
-                        break
-                if p is not None and p.ok:
-                    break
-            if p is None or not p.ok:
-                self.log(f"  {clase}: sin plan para girarlo ({p.motivo[:90] if p else ''})")
+            q = {ld: self.brazo.consigna(ld) for ld in C.LADOS}
+            otros = [x for x in lista.objetos if x is not o]
+            tol = float(self.cfg["n4_tol_giro_deg"])
+            # el prisma se alinea con los dedos al cerrar: la guiñada final la da la mano que lo
+            # suelta y su azimut. Cada mano solo cubre ~70 grados de guiñada sobre la cruz (izq
+            # 20-80, der 100-160): primero, qué mano puede dejarlo con la guiñada pedida
+            capaces = sorted((e, ld) for ld in C.LADOS
+                             for e in [self.plan.soltable(ld, cruz, o, objetivo, q, tol)] if e is not None)
+            self.reg.evento("nivel4_capaces", paso=paso + 1, manos=[(ld, e) for e, ld in capaces])
+            if not capaces:
+                self.log(f"  {clase}: ninguna mano lo deja sobre la cruz con {math.degrees(objetivo) % 180:.0f} "
+                         f"grados (+-{tol:.0f})")
                 break
-            self.log(f"  paso {paso + 1}: mano {p.mano}, giro {math.degrees(g):+.0f} grados")
+            g = falta
+            p = None
+            for _, mano in capaces:
+                p = self.plan.planificar(o, q, bandeja=tuple(cruz), mano=mano, otros=otros, plano=lista.plano_mesa,
+                                         giro=g, tol_giro_deg=tol)
+                self.reg.evento("plan", objeto=clase, ok=p.ok, motivo=p.motivo, mano=mano,
+                                giro_deg=math.degrees(g), az_agarre=getattr(p, "az_agarre", None),
+                                az_suelta=getattr(p, "az_suelta", None))
+                if p.ok:
+                    break
+            entrega = False
+            if not p.ok:
+                # la mano que puede dejarlo girado no lo coge donde está (la guiñada de ahora es justo
+                # la que no puede coger): la otra se lo deja en un sitio común, con la guiñada con la
+                # que la receptora lo coge (la entrega del nivel 2/3)
+                receptora = capaces[0][1]
+                da = "der" if receptora == "izq" else "izq"
+                n_entregas += 1
+                if n_entregas > 2:
+                    self.log(f"  {clase}: la mano {receptora} sigue sin cogerlo tras {n_entregas - 1} entregas ({p.motivo[:80]})")
+                    break
+                punto = self.plan.punto_comun(o, lista.objetos, q, receptora=receptora)
+                if punto is None:
+                    self.log(f"  {clase}: sin sitio común para pasarlo a la mano {receptora}")
+                    break
+                p = self.plan.planificar(o, q, bandeja=tuple(punto), mano=da, otros=otros, plano=lista.plano_mesa)
+                self.reg.evento("plan", objeto=clase, ok=p.ok, motivo=p.motivo, mano=da, entrega=True,
+                                punto=punto, az_agarre=getattr(p, "az_agarre", None),
+                                az_suelta=getattr(p, "az_suelta", None))
+                if not p.ok:
+                    self.log(f"  {clase}: sin plan para pasarlo a la mano {receptora} ({p.motivo[:90]})")
+                    break
+                entrega = True
+                self.log(f"  paso {paso + 1}: mano {da} se lo pasa a la {receptora} en "
+                         f"({punto[0]:.2f}, {punto[1]:+.2f})")
+            if not entrega:
+                self.log(f"  paso {paso + 1}: mano {p.mano} a la cruz, giro {math.degrees(g):+.0f} grados "
+                         f"(azimut {p.az_agarre:.0f} -> {p.az_suelta:.0f})")
             cogido, motivo = self.ejecutar(p, R0)
             lista, R0 = self.observar(f"paso{paso + 1}_{clase}")
             o2 = self._buscar(lista, clase)
             if not cogido or o2 is None:
                 self.log(f"  {clase}: {'no lo cogió' if not cogido else 'no lo veo'} {motivo}")
-                if o2 is None:
-                    break
+                if o2 is None:                  # se cayó o se movió: se vuelve a mirar antes de rendirse
+                    lista, R0 = self.observar(f"paso{paso + 1}_{clase}_otra")
+                    o2 = self._buscar(lista, clase)
+                    if o2 is None:
+                        break
             e_pos = float(np.linalg.norm(o2.centro[:2] - cruz))
             e_gui = abs(math.remainder(objetivo - o2.guinada, sim))
             self.log(f"  tras el paso {paso + 1}: {1000 * e_pos:.1f} mm de la cruz, {math.degrees(e_gui):.1f} grados "
@@ -493,7 +580,10 @@ class Supervisor:
         from .dianas import detectar
         t0 = time.monotonic()
         lista, R0 = self.observar("inicio")
-        dianas = detectar(self.ultimo_fotograma, self.percep.T, lista.plano_mesa, self.est.zona)
+        dc = self.est.cfg.get("dianas", {})
+        dianas = detectar(self.ultimo_fotograma, self.percep.T, lista.plano_mesa, self.est.zona_dianas,
+                          forma=dc.get("forma", "disco"), diametro=dc.get("diametro", 0.02),
+                          largo=dc.get("largo", 0.075), ancho=dc.get("ancho_cinta", 0.024))
         self.reg.evento("dianas", centros=[d[0] for d in dianas], area_px=[d[1] for d in dianas],
                         contraste=[d[2] for d in dianas])
         self.log(f"dianas: {len(dianas)} -> " + ", ".join(f"({d[0][0]:.3f}, {d[0][1]:+.3f})" for d in dianas))
@@ -552,11 +642,21 @@ class Supervisor:
             self.reg.objeto(diana=k, centro=p, tocada=bool(contacto), fuerza_gf=contacto.get("f"), yema=yema,
                             error_mm=1000 * err, mano=lado)
             if contacto:
-                self.log(f"  diana {k}: contacto a {contacto['f']:.0f} gf, yema a {1000 * err:.1f} mm del centro")
+                self.log(f"  diana {k}: contacto a {contacto['f']:.0f} gf, yema a {1000 * err:.1f} mm del centro "
+                         f"(sondeo {100 * plan.get('sondeo', 0.06):.0f} cm)")
             else:
-                self.log(f"  diana {k}: SIN contacto")
+                T = C.fk(lado, self.estado.brazo(lado))
+                y_med = T[:3, :3] @ C.PUNTOS_MANO["indice_toque"][lado] + T[:3, 3]
+                Tc = C.fk(lado, self.brazo.consigna(lado))
+                y_con = Tc[:3, :3] @ C.PUNTOS_MANO["indice_toque"][lado] + Tc[:3, 3]
+                self.log(f"  diana {k}: SIN contacto (yema medida a {1000 * (y_med[2] - p[2]):+.0f} mm de la mesa, "
+                         f"consigna a {1000 * (y_con[2] - p[2]):+.0f} mm; en planta a "
+                         f"{1000 * np.linalg.norm(y_med[:2] - p[:2]):.0f} mm)")
             self.estado_sup("RETIRAR", f"diana{k}")
             ir(plan["retirar"].q_ruta)
+            # de vuelta a la pose de observación: sobre la mesa estorbaba a la otra mano en la
+            # diana siguiente (sin postura: choca con el otro brazo)
+            self.brazo.mover({lado: self.q_obs[lado]}, comprobar=self.comprobar)
         self.brazo.mover(self.q_obs, comprobar=self.comprobar)
         for lado in C.LADOS:
             self._mano(lado, "reposo")

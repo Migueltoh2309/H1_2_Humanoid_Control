@@ -154,6 +154,19 @@ def probar(obj_nombre, nivel, semilla, error, cfg, cat, agarres, cfg_plan, cfg_b
         ej.seguir(lado, [obs[lado]])
     o = geo["objetos"][obj_nombre]
     Rt, pt = sim.data.xmat[tor].reshape(3, 3).copy(), sim.data.xpos[tor].copy()
+    if os.environ.get("INICIO"):
+        # INICIO="x,y,guiñada" (marco del torso, grados): el objeto empieza ahí (p. ej. donde lo deja
+        # el cambio de mano del nivel 4), quieto sobre la mesa
+        xi, yi, gi = (float(v) for v in os.environ["INICIO"].split(","))
+        alto = {"caja": lambda c: c["medidas"][2], "cilindro": lambda c: c["alto"],
+                "esfera": lambda c: 2 * c["radio"]}[cat[obj_nombre]["forma"]](cat[obj_nombre])
+        pw0 = pt + Rt @ np.array([xi, yi, est.z_mesa + alto / 2 + 0.002])
+        gw = math.radians(gi) + math.atan2(Rt[1, 0], Rt[0, 0])
+        sim.poner_cuerpo(obj_nombre, pw0, [math.cos(gw / 2), 0.0, 0.0, math.sin(gw / 2)])
+        ej.pasos(1.0)
+        o_gui = math.remainder(math.radians(gi), math.pi)
+    else:
+        o_gui = None
     pw, _ = ej.cuerpo(obj_nombre)
     p_t = Rt.T @ (pw - pt)
     if error > 0:
@@ -161,7 +174,7 @@ def probar(obj_nombre, nivel, semilla, error, cfg, cat, agarres, cfg_plan, cfg_b
         p_t = p_t + error * np.array([math.cos(ang), math.sin(ang), 0.0])
     agr = agarres[obj_nombre]
     sim_g = math.radians(agr.get("simetria_deg", 0))
-    objeto = ObjetoDetectado(obj_nombre, p_t, o["guinada"], sim_g, np.zeros(3), 1.0, 1.0, 500)
+    objeto = ObjetoDetectado(obj_nombre, p_t, o["guinada"] if o_gui is None else o_gui, sim_g, np.zeros(3), 1.0, 1.0, 500)
     plan = Planificador(est, agarres, cat, cfg_plan, mod, poses["observacion"])
     R0 = Rt.copy()                                # IMU cuando se midió el objeto
     plano = np.array([0, 0, 1.0, -(est.z_mesa - pt[2])])
@@ -179,9 +192,23 @@ def probar(obj_nombre, nivel, semilla, error, cfg, cat, agarres, cfg_plan, cfg_b
             otros.append(ObjetoDetectado(nm, po, og["guinada"], math.radians(agarres[nm].get("simetria_deg", 0)),
                                          np.asarray(med, float), 1.0, 1.0, 500))
     # MANO=izq|der: la mano que lo coge (por defecto la de su lado)
-    p = plan.planificar(objeto, obs, bandeja=destino, plano=plano, otros=otros, mano=os.environ.get("MANO") or None)
+    # GIRO=grados (nivel 4): dejarlo girado eso respecto de como está (con DESTINO, en ese punto)
+    giro = math.radians(float(os.environ["GIRO"])) if os.environ.get("GIRO") else None
+    p = plan.planificar(objeto, obs, bandeja=destino, plano=plano, otros=otros, mano=os.environ.get("MANO") or None,
+                        giro=giro, tol_giro_deg=float(os.environ.get("TOL_GIRO", 12)))
     res = {"objeto": obj_nombre, "nivel": nivel, "semilla": semilla, "error_m": error, "plan": p.ok,
            "motivo": p.motivo}
+
+    def guinada_t():
+        """Guiñada del eje x del objeto (el largo del prisma) en el marco del torso, grados."""
+        import mujoco
+        Rq = np.zeros(9)
+        mujoco.mju_quat2Mat(Rq, ej.cuerpo(obj_nombre)[1])
+        ex = Rt.T @ Rq.reshape(3, 3)[:, 0]
+        return float(math.degrees(math.atan2(ex[1], ex[0])))
+    res["guinada_ini"] = round(guinada_t(), 1)
+    if giro is not None:
+        res["guinada_pedida"] = round(math.degrees(math.remainder(math.radians(res["guinada_ini"]) + giro, math.pi)), 1)
     if not p.ok:
         return res
     lado = p.mano
@@ -208,6 +235,12 @@ def probar(obj_nombre, nivel, semilla, error, cfg, cat, agarres, cfg_plan, cfg_b
             baja, sube = nuevo
     ej.seguir(lado, baja.q_ruta)
     ej.pasos(0.5)
+    if os.environ.get("DEBUG_Q"):
+        qc, qm = ej.brazo(lado), ej.medida(lado)
+        lo, hi = plan.lim[lado]
+        print("   consigna", np.round(qc, 3).tolist(), "\n   medida  ", np.round(qm, 3).tolist(),
+              "\n   plan    ", np.round(baja.q_ruta[-1], 3).tolist(), "\n   lim_lo  ", np.round(lo, 3).tolist(),
+              "\n   lim_hi  ", np.round(hi, 3).tolist(), flush=True)
     res["error_agarre_mm"] = float(1000 * np.linalg.norm(C.fk(lado, ej.medida(lado))[:3, 3]
                                                          - C.fk(lado, ej.brazo(lado))[:3, 3]))
     z0 = ej.cuerpo(obj_nombre)[0][2]
@@ -219,6 +252,8 @@ def probar(obj_nombre, nivel, semilla, error, cfg, cat, agarres, cfg_plan, cfg_b
         ej.pasos(2.0)
     mano.escribir(J.ANGLE_SET, ag.cierre)
     ej.pasos(2.5)
+    res["az_agarre"], res["az_suelta"] = getattr(p, "az_agarre", None), getattr(p, "az_suelta", None)
+    res["guinada_cerrar"] = round(guinada_t(), 1)
     fotos = []
     if guardar:
         fotos.append(foto(sim, ej.cuerpo(obj_nombre)[0], 90))
@@ -252,6 +287,7 @@ def probar(obj_nombre, nivel, semilla, error, cfg, cat, agarres, cfg_plan, cfg_b
     if guardar:
         fotos.append(foto(sim, ej.cuerpo(obj_nombre)[0], 90))
     res["levantado_mm"] = float(1000 * (ej.cuerpo(obj_nombre)[0][2] - z0))
+    res["guinada_elevado"] = round(guinada_t(), 1)
     # dónde está el objeto en la mano (marco de la muñeca, como `suelta_off`; y de la mano izquierda)
     wb = sim.model.body(("left" if lado == "izq" else "right") + "_wrist_yaw_link").id
     Rw = sim.data.xmat[wb].reshape(3, 3)
@@ -276,7 +312,7 @@ def probar(obj_nombre, nivel, semilla, error, cfg, cat, agarres, cfg_plan, cfg_b
     ej.seguir(lado, baja_s.q_ruta)
     muneca = pt + Rt @ C.fk(lado, ej.brazo(lado))[:3, 3]
     res["en_mano_al_bajar"] = bool(np.linalg.norm(ej.cuerpo(obj_nombre)[0] - muneca) < 0.30)
-    mano.escribir(J.ANGLE_SET, ag.suelta or ag.preforma)   # soltar: como el supervisor
+    mano.escribir(J.ANGLE_SET, ((destino is not None) and ag.suelta_mesa) or ag.suelta or ag.preforma)   # como el supervisor
     ej.pasos(1.5)
     ej.seguir(lado, retira.q_ruta)
     ej.seguir(lado, t["volver"].q_ruta)
@@ -294,6 +330,10 @@ def probar(obj_nombre, nivel, semilla, error, cfg, cat, agarres, cfg_plan, cfg_b
     mujoco.mju_quat2Mat(R, qf)
     zz = R.reshape(3, 3)[:, 2]
     res["inclinacion_deg"] = float(math.degrees(math.acos(min(1.0, abs(zz[2])))))
+    res["guinada_final"] = round(guinada_t(), 1)
+    if giro is not None:
+        res["error_giro_deg"] = round(abs(math.degrees(math.remainder(math.radians(res["guinada_final"]
+                                                                                   - res["guinada_pedida"]), math.pi))), 1)
     res["quieto"] = True
     res["final_xyz"] = pf.round(3).tolist()
     res["ok"] = bool(res["agarre_mano"] and res["levantado_mm"] > 20 and res["en_bandeja"])
@@ -346,7 +386,8 @@ def main():
                   f"en bandeja {r['en_bandeja']}, inclinado {r['inclinacion_deg']:.0f} grados  [{r['t_s']} s]",
                   flush=True)
     os.makedirs(DATOS, exist_ok=True)
-    json.dump(filas, open(os.path.join(DATOS, f"agarre_e{int(1000 * a.error)}mm.json"), "w"), indent=1)
+    json.dump(filas, open(os.environ.get("SALIDA_JSON") or os.path.join(DATOS, f"agarre_e{int(1000 * a.error)}mm.json"), "w"),
+              indent=1)
 
 
 if __name__ == "__main__":

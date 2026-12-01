@@ -27,7 +27,7 @@ def test_geometria(cfg):
         assert e.tablero.contiene(x, y, -1e-9)
     for letra in LETRAS:
         b = e.bandejas[letra]
-        assert abs(abs(b.cy) - 0.30) < 1e-9
+        assert abs(abs(b.cy) - cfg["bandejas"]["y"]) < 1e-9       # la mesa real: 25.5 cm de la línea media
         for x, y in b.esquinas():
             assert e.tablero.contiene(x, y, -1e-9)
             assert not e.zona.contiene(x, y, 0.0)
@@ -43,7 +43,7 @@ def test_celdas_aruco_se_detectan():
     from construir_estacion import celdas_aruco
     dic = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
     det = cv2.aruco.ArucoDetector(dic)
-    for ident in (0, 3, 10, 11):
+    for ident in (0, 1, 2, 3, 4, 5):
         cel = celdas_aruco(ident)
         img = np.full((160, 160), 255, np.uint8)
         img[20:140, 20:140] = np.kron(np.where(cel, 0, 255), np.ones((20, 20))).astype(np.uint8)
@@ -96,7 +96,7 @@ def test_dianas_nivel1(cfg, escenas):
     _, geo = escenas[(1, 0)]
     assert len(geo["dianas"]) == 4
     for x, y, _ in geo["dianas"]:
-        assert e.zona.contiene(x, y)
+        assert e.zona_dianas.contiene(x, y)
 
 
 def test_escena_carga_y_objetos_quietos(escenas):
@@ -126,3 +126,21 @@ def test_camara_desviada(escenas):
     assert 1.0 < ang < 5.0
     assert np.allclose(Rr.T @ Rr, np.eye(3), atol=1e-9)
     json.dumps(geo)
+
+
+def test_mesa_girada_180(cfg):
+    """El carrito colocado al revés (cada ArUco en la esquina opuesta): ajustar() lo reconoce y cambia la
+    asignación de ids; el tablero no se mueve."""
+    e = Estacion(cfg)
+    t = e.tablero
+    medidos = {i: (2 * t.cx - x, 2 * t.cy - y) for i, (x, y) in e.aruco_esquinas.items()}
+    cx0 = t.cx
+    e.ajustar(medidos, log=lambda *a: None)
+    assert getattr(e, "girada_180", False)
+    for i, p in medidos.items():
+        assert np.allclose(e.aruco_esquinas[i], p, atol=1e-6)
+    assert abs(e.tablero.cx - cx0) < 1e-6
+    # y en su sitio no cambia nada
+    e2 = Estacion(cfg)
+    e2.ajustar(dict(e2.aruco_esquinas), log=lambda *a: None)
+    assert not getattr(e2, "girada_180", False)

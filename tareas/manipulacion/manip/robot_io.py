@@ -1,6 +1,7 @@
-"""Entradas del robot con el SDK de Unitree. EL MISMO CÓDIGO en el robot y en el simulador
-de h1_2_sim2real; solo cambian dominio e interfaz DDS:
-  robot real:  dominio 0, eth0 (PC2)        simulador: dominio 1, lo
+"""Entradas del robot con el SDK de Unitree. EL MISMO CÓDIGO en el robot y en el simulador:
+  robot real:  rt/lowstate por DDS (dominio 0, eth0 del PC2) y la FSM por el RPC "loco";
+  simulador:   el H1-2 en MuJoCo en el mismo proceso (sim/robot_mujoco.py), que entrega los
+               MISMOS LowState_ de unitree_hg por una llamada en vez de por DDS (sin ROS).
 
   * Estado: rt/lowstate (juntas, IMU, estado de motores), como caja_cuadrado.Estado.
   * leer_fsm(): GetFsmId (8001) por el RPC "loco". rt/arm_sdk se ignora EN SILENCIO si la FSM
@@ -34,13 +35,16 @@ def iniciar_dds(sim: bool, iface: str = "eth0"):
 
 
 class Estado:
-    """Último rt/lowstate (hilo del SDK) con su instante de llegada (monotonic)."""
+    """Último rt/lowstate (hilo del SDK, o del simulador `robot`) con su instante de llegada."""
 
-    def __init__(self):
-        from unitree_sdk2py.core.channel import ChannelSubscriber
-        from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_
+    def __init__(self, robot=None):
         self.msg, self.t, self.n = None, 0.0, 0
         self.cerrojo = threading.Lock()
+        if robot is not None:
+            robot.suscribir_lowstate(self._al_recibir)
+            return
+        from unitree_sdk2py.core.channel import ChannelSubscriber
+        from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_
         self.sub = ChannelSubscriber("rt/lowstate", LowState_)
         self.sub.Init(self._al_recibir, 10)
 
@@ -98,7 +102,10 @@ class Estado:
 class LectorFsm:
     """GetFsmId por el RPC del servicio "loco" (el LocoClient de Python no lo trae)."""
 
-    def __init__(self, timeout=3.0):
+    def __init__(self, timeout=3.0, robot=None):
+        self.robot = robot
+        if robot is not None:
+            return
         from unitree_sdk2py.h1.loco.h1_loco_api import ROBOT_API_ID_LOCO_GET_FSM_ID
         from unitree_sdk2py.h1.loco.h1_loco_client import LocoClient
         self.api = ROBOT_API_ID_LOCO_GET_FSM_ID
@@ -107,6 +114,8 @@ class LectorFsm:
         self.cliente.Init()
 
     def leer(self):
+        if self.robot is not None:
+            return self.robot.fsm()
         try:
             code, data = self.cliente._Call(self.api, "{}")
             if code != 0 or not data:

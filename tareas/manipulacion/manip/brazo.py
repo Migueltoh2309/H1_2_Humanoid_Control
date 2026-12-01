@@ -36,7 +36,7 @@ def minima_sacudida(x):
 
 
 class Brazo:
-    def __init__(self, estado, cfg, simulacro=False, comp=None):
+    def __init__(self, estado, cfg, simulacro=False, comp=None, robot=None):
         self.estado, self.cfg, self.simulacro = estado, cfg, simulacro
         # compensación del error de seguimiento (manip/compensacion.py, 6.3.4): self.obj es la
         # consigna DESEADA (la del plan, contra la que se mide el error); lo publicado lleva
@@ -59,13 +59,18 @@ class Brazo:
             for k, j in enumerate(idx):
                 self.lim[j] = (lim[lado][0][k] + mg, lim[lado][1][k] - mg)
         if not simulacro:
-            from unitree_sdk2py.core.channel import ChannelPublisher
-            from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowCmd_
             from unitree_sdk2py.utils.crc import CRC
-            self.pub = ChannelPublisher("rt/arm_sdk", LowCmd_)
-            self.pub.Init()
             self.crc = CRC()
             self.mode_machine = estado.mode_machine()
+            destino = getattr(estado, "cuerpo", None) or robot
+            if destino is not None:        # modo debug: nuestro control de cuerpo; o el simulador sin DDS
+                self.escribir = destino.escribir_arm_sdk
+            else:
+                from unitree_sdk2py.core.channel import ChannelPublisher
+                from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowCmd_
+                self.pub = ChannelPublisher("rt/arm_sdk", LowCmd_)
+                self.pub.Init()
+                self.escribir = self.pub.Write
         self.ultima_publicada = dict(self.obj)
         self.hilo = threading.Thread(target=self._bucle, daemon=True, name="arm_sdk")
         self.hilo.start()
@@ -89,7 +94,7 @@ class Brazo:
                     c.mode, c.q, c.dq, c.tau, c.kp, c.kd = 1, q, 0.0, 0.0, self.kp[j], self.kd[j]
                 cmd.motor_cmd[PESO_ARM_SDK].q = peso
                 cmd.crc = self.crc.Crc(cmd)
-                self.pub.Write(cmd)
+                self.escribir(cmd)
             self.n_pub += 1
             t_sig += periodo
             time.sleep(max(0.0, t_sig - time.monotonic()))

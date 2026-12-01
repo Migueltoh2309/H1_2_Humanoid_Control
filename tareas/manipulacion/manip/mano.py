@@ -59,10 +59,12 @@ def _bytes(regs):
 
 
 class Mano:
-    def __init__(self, lado, sim, velocidad=150, timeout=1.0):
+    def __init__(self, lado, sim, velocidad=150, timeout=1.0, cliente=None):
+        """`cliente`: el de los registros de la mano; por defecto Modbus TCP a su IP (en el
+        simulador en el mismo proceso, RobotMujoco.cliente_mano: los mismos registros)."""
         self.lado = lado
         ip = (J.MANO_IP_SIM if sim else J.MANO_IP)[lado]
-        self.c = modbus_mini.Cliente(ip, J.MANO_PUERTO, timeout=timeout)
+        self.c = cliente if cliente is not None else modbus_mini.Cliente(ip, J.MANO_PUERTO, timeout=timeout)
         self.c.conectar()
         self.cerrojo = threading.Lock()
         self.reposo_tactil = {}
