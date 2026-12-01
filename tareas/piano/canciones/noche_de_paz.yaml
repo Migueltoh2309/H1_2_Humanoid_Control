@@ -1,0 +1,21 @@
+# Noche de paz (Stille Nacht, F. X. Gruber, 1818). Melodía de la primera estrofa en Do mayor.
+# Compás 6/8; duraciones en CORCHEAS. Tempo habitual: negra con puntillo = 50-60 (150-180
+# corcheas por minuto). Para el robot, lento: 120 corcheas/min (corchea 0.5 s, semicorchea 0.25 s).
+titulo: Noche de paz
+compas: [6, 8]
+unidad: corchea
+tempo: 120            # unidades por minuto
+tempo_original: 165
+notas: >
+  G4:1.5 A4:0.5 G4:1 E4:3 |
+  G4:1.5 A4:0.5 G4:1 E4:3 |
+  D5:2 D5:1 B4:3 |
+  C5:2 C5:1 G4:3 |
+  A4:2 A4:1 C5:1.5 B4:0.5 A4:1 |
+  G4:1.5 A4:0.5 G4:1 E4:3 |
+  A4:2 A4:1 C5:1.5 B4:0.5 A4:1 |
+  G4:1.5 A4:0.5 G4:1 E4:3 |
+  D5:2 D5:1 F5:1.5 D5:0.5 B4:1 |
+  C5:3 E5:3 |
+  C5:1.5 G4:0.5 E4:1 G4:1.5 F4:0.5 D4:1 |
+  C4:6

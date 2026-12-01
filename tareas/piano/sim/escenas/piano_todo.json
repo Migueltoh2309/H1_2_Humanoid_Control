@@ -1,0 +1,81 @@
+{
+ "z_pelvis_nominal": 0.6305185306842934,
+ "z_teclas_mundo": 0.7105185306842934,
+ "teclado": {
+  "midi_min": 36,
+  "midi_max": 96,
+  "paso_blanca": 0.0235,
+  "hueco": 0.001,
+  "largo_blanca": 0.15,
+  "largo_negra": 0.095,
+  "ancho_negra": 0.0137,
+  "alto_negra": 0.012,
+  "grosor": 0.02,
+  "recorrido": 0.01,
+  "umbral_nota": 0.006,
+  "fuerza_ini": 0.5,
+  "fuerza_fondo": 1.0,
+  "x_frente": 0.45,
+  "z_teclas": 0.08,
+  "y_do4": 0.1058,
+  "modelo": "Yamaha PSR-E323",
+  "mueble": {
+   "ancho": 0.945,
+   "fondo": 0.369,
+   "alto": 0.132,
+   "alto_teclas": 0.08,
+   "labio": 0.01,
+   "alto_mejillas": 0.012
+  }
+ },
+ "rigidez": 1.125,
+ "precarga": 0.08628666666666666,
+ "brazos_reposo": {
+  "izq": [
+   0.3327612200782251,
+   0.294925793445889,
+   -0.507535175414578,
+   -0.455966745759448,
+   1.4845066801458215,
+   0.4625,
+   -0.027845782230612466
+  ],
+  "der": [
+   0.332761220078225,
+   -0.2949257934458892,
+   0.5075351754145782,
+   -0.4559667457594482,
+   -1.4845066801458218,
+   0.4625,
+   0.0278457822306128
+  ]
+ },
+ "verdad_teclado": {
+  "dx": 0.015,
+  "dy": -0.03,
+  "dz": 0.01,
+  "guinada_deg": 2.0
+ },
+ "verdad_camara_desvio": {
+  "cabeceo": -1.8,
+  "guinada": 1.2,
+  "alabeo": 0.7,
+  "dx": 0.006,
+  "dy": -0.004,
+  "dz": 0.009
+ },
+ "verdad_error_mano": {
+  "izq": [
+   2.0,
+   -2.0,
+   -10.0,
+   0.0
+  ],
+  "der": [
+   3.0,
+   3.0,
+   6.0,
+   4.0
+  ]
+ }
+}

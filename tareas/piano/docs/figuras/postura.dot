@@ -1,0 +1,17 @@
+digraph P {
+  graph [rankdir=LR, fontname="DejaVu Sans", fontsize=11, nodesep=0.4, ranksep=0.5, pad=0.2];
+  node  [shape=box, style="rounded,filled", fontname="DejaVu Sans", fontsize=10, fillcolor="#f3f4f6", color="#6b7280"];
+  edge  [fontname="DejaVu Sans", fontsize=9, color="#4b5563"];
+  ref  [label="θ_ref = 0\n(torso derecho)", shape=ellipse, fillcolor="#fff7ed"];
+  sum  [label="Σ", shape=circle, fillcolor="white", width=0.4];
+  pd   [label="K·e + D·ω\nK 500 N·m/rad\nD 50 N·m·s/rad", fillcolor="#fee2e2"];
+  int  [label="∫ Ki·e dt\nKi 0.5 /s\n(tope ±8°)", fillcolor="#fee2e2"];
+  grav [label="τ_g: momento del peso\ndel cuerpo de arriba\n(modelo + q + IMU)", fillcolor="#fef3c7"];
+  mot  [label="Motor hip_pitch (×2)\nτ = kp(q_c − q) + kd(−q̇) + τ_ff", fillcolor="#dbeafe"];
+  body [label="Cuerpo sentado\n(muslos en el banco)", shape=box3d, fillcolor="#e5e7eb"];
+  imu  [label="IMU torso\ncabeceo θ, giro ω", fillcolor="#d1fae5"];
+  ref -> sum; imu -> sum [label="−θ"]; sum -> pd [label="e"]; sum -> int;
+  imu -> pd [label="ω"];
+  pd -> mot [label="τ_imu"]; grav -> mot [label="τ_g"]; int -> mot [label="q_c = q_sentado + ∫"];
+  mot -> body -> imu;
+}

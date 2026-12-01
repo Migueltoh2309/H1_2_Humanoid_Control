@@ -1,0 +1,10 @@
+# Escala de Re mayor, subida y bajada (prueba de las teclas negras: Fa#4 y Do#5).
+# Compás 4/4; duraciones en NEGRAS.
+titulo: Escala de Re mayor
+compas: [4, 4]
+unidad: negra
+tempo: 60
+tempo_original: 90
+notas: >
+  D4:1 E4:1 F#4:1 G4:1 | A4:1 B4:1 C#5:1 D5:1 |
+  D5:1 C#5:1 B4:1 A4:1 | G4:1 F#4:1 E4:1 D4:1 | D4:4

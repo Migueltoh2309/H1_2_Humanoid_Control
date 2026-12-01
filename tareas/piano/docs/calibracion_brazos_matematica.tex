@@ -1,0 +1,311 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-noshorthands]{babel}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{tcolorbox}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black}
+\decimalpoint
+
+\newtcolorbox{caja}[1]{colback=blue!3,colframe=blue!45!black,title={#1},fonttitle=\bfseries}
+\newcommand{\sat}{\operatorname{sat}}
+\newcommand{\T}{^{\!\top}}
+
+\title{Calibración de brazos y manos del H1-2 pianista\\[2pt]
+\large Distancia al teclado, rutas sin choque, visión y medida de los dedos}
+\author{Código: \texttt{tareas/piano/calibrar\_manos.py}\\
+\texttt{herramientas/distancia\_teclado.py}, \texttt{pianista/vision.py}, \texttt{pianista/medir\_mano.py}}
+\date{30 de noviembre de 2026}
+
+\begin{document}
+\maketitle
+
+\section*{Resumen}
+Este documento sigue a \emph{Espalda recta}. Con el robot sentado y el torso derecho, el programa:
+\begin{enumerate}
+  \item sube los brazos;
+  \item localiza el teclado con la D435;
+  \item comprueba que esté a una distancia segura;
+  \item lleva las manos encima por una ruta alta;
+  \item mide con la cámara y con un toque dónde quedan de verdad los dedos;
+  \item guarda la corrección para tocar.
+\end{enumerate}
+Todo sale por \texttt{rt/lowcmd}: los brazos se mandan al control del cuerpo, que es el único que publica.
+
+\begin{caja}{Distancia recomendada}
+Canto delantero de las teclas blancas a \textbf{0.50\,m del eje del torso}, es decir, \textbf{$\approx$37.5\,cm por
+delante del pecho} a la altura de las teclas. El rango seguro es 0.45--0.56\,m (33--44\,cm del pecho). Las teclas
+quedan 8\,cm por encima de la pelvis: con el banco de 40\,cm, a 71\,cm del suelo.
+\end{caja}
+
+\tableofcontents
+\bigskip
+
+%=====================================================================================
+\section{Marcos y transformaciones}
+\begin{itemize}
+  \item \textbf{Torso} $\{S\}$ (\texttt{torso\_link}): origen en la pelvis; $x$ hacia delante, $y$ a la izquierda, $z$ arriba.
+  \item \textbf{Teclado} $\{K\}$: es el marco del torso \emph{nominal}, en el que se planifica (config: canto en
+  $x_f$, teclas a $z_t$).
+  \item \textbf{Cámara} $\{C\}$: la D435 de la cabeza. Su pose $T_{SC}=(R_{SC},\bm t_{SC})$ sale de la calibración
+  cámara-torso de manipulación.
+\end{itemize}
+
+La visión da el marco del teclado real visto desde el torso:
+\begin{equation}
+\bm p_S = R_k\,\bm p_K + \bm t_k ,
+\end{equation}
+y el planificador resuelve cada objetivo $\bm p_K$ en el torso con esta misma relación.
+
+%=====================================================================================
+\section{La canción: \emph{Los peces en el río}}
+\subsection{Importación (\texttt{herramientas/importar\_json.py})}
+El JSON trae $(t_i, d_i, \text{nota}_i)$ para cada mano, a 119 negras/min. Se cuantiza a semicorcheas:
+\begin{equation}
+\Delta = \frac{60}{4\cdot 119} = 0.126\ \text{s},\qquad n_i=\operatorname{round}(t_i/\Delta),\qquad
+\ell_i=\max\!\big(1,\operatorname{round}(d_i/\Delta)\big).
+\end{equation}
+Se comprueba que $|t_i/\Delta-n_i|<0.1$ y que las notas no se solapen (melodía de una sola línea). Los huecos se
+rellenan con silencios. Resultado: 372 notas en 125\,s; la mano derecha toca La4--Re5 y la izquierda Mi4/Sol4.
+
+\subsection{Por qué la mano izquierda va una octava más abajo}
+La posición $p$ de una mano es la tecla blanca bajo su dedo más grave. Sus cuatro yemas, separadas unos 22\,mm,
+tocan $p,\dots,p+3$. Para que las manos no se crucen, el planificador exige
+\begin{equation}
+p_{izq} + 3 \;\le\; p_{der} - 2 ,
+\end{equation}
+es decir, una tecla blanca libre entre el índice izquierdo y el derecho. En el modelo, el \textbf{pulgar recogido de
+la RH56 sobresale $\sim$5\,cm} hacia el lado del pulgar: con las manos en Sol4 y La4, las mallas se cruzan.
+
+En el original, la derecha tiene que saltar a Sol4 entre dos semicorcheas. Con la velocidad lateral de la muñeca,
+eso solo cabe al 65\,\% del tempo. Con la izquierda en Mi3/Sol3 (variante \texttt{peces\_en\_el\_rio\_izq8}),
+\textbf{ninguna mano se mueve en toda la pieza} y el tempo original cabe con margen: la digitación sigue existiendo
+hasta el doble de rápido.
+
+\subsection{Digitación (programación dinámica)}
+El estado es $(p_{izq}, p_{der}, \text{mano anterior})$. El coste suma $1+0.2|\Delta p|$ por cada cambio de posición.
+Un cambio solo vale si cabe en el tiempo disponible, con un perfil de mínimo tirón:
+\begin{equation}
+T_{\text{cambio}} = \max\!\Big(T_{\min},\ \frac{1.875\, d}{v_{\text{lat}}}\Big),\qquad d=|\Delta p|\cdot 23.5\ \text{mm},\
+v_{\text{lat}}=0.25\ \text{m/s},\ T_{\min}=0.25\ \text{s}.
+\end{equation}
+
+%=====================================================================================
+\section{Fase 4 — Brazos al reposo}
+Los brazos van de colgando a delante del pecho pasando por varios puntos de paso, $\bm q^{(0)}\to\bm q^{(1)}\to\dots\to\bm q^{\text{rep}}$:
+\begin{itemize}
+  \item $\bm q^{(1)}$ abre el hombro hacia fuera ($q_{\text{alabeo}}\ge 0.45$\,rad);
+  \item los demás puntos alejan la mano de los muslos.
+\end{itemize}
+Cada tramo es una recta en el espacio articular con perfil de mínimo tirón:
+\begin{equation}
+\bm q(t)=\bm q^{(i)}+\big(\bm q^{(i+1)}-\bm q^{(i)}\big)\,s\!\Big(\frac{t}{T}\Big),\qquad s(x)=10x^3-15x^4+6x^5 ,\quad T=2\ \text{s}.
+\end{equation}
+El brazo derecho es el espejo del izquierdo: $\bm q_{der} = \bm q_{izq}\odot(1,-1,-1,1,-1,1,-1)$.
+
+%=====================================================================================
+\section{Fase 5 — Localizar el teclado (\texttt{pianista/vision.py})}
+\subsection{Nube de puntos}
+Se toma la mediana por píxel de 5 fotogramas de profundidad. Con los intrínsecos $(f_x,f_y,c_x,c_y)$, cada píxel
+$(u,v)$ con profundidad $z$ pasa al torso así:
+\begin{equation}
+\bm p_C = \Big(\frac{(u-c_x)z}{f_x},\ \frac{(v-c_y)z}{f_y},\ z\Big),\qquad \bm p_S = R_{SC}\,\bm p_C + \bm t_{SC}.
+\end{equation}
+
+\subsection{Plano de las teclas blancas (RANSAC)}
+\begin{itemize}
+  \item Con tres puntos se forma $\hat{\bm n} = \frac{(\bm b-\bm a)\times(\bm c-\bm a)}{\|\cdot\|}$ y $d=\hat{\bm n}\cdot\bm a$.
+  \item El candidato se descarta si $|\hat n_z| < 0.995$ (la normal está a más de $5.7^\circ$ de la vertical): así
+  queda fuera el panel inclinado del PSR-E323.
+  \item Los inliers son los puntos con $|\hat{\bm n}\cdot\bm p - d| < 3$\,mm.
+\end{itemize}
+El plano da la \textbf{altura} y la \textbf{inclinación} de las teclas.
+
+\subsection{Canto delantero y guiñada}
+\begin{itemize}
+  \item En franjas de 1\,cm a lo largo de $y$, el borde es el punto del plano más cercano al robot: $x_j=\min x$.
+  \item Se ajusta la recta $x = x_f + y\tan\psi$ con RANSAC y después mínimos cuadrados.
+  \item Así salen la \textbf{distancia} $x_f$ y la \textbf{guiñada} $\psi$.
+\end{itemize}
+
+\subsection{Qué tecla es cuál: correlación con el patrón de las negras}
+\begin{itemize}
+  \item Se construye la ocupación $o(y)\in\{0,1\}$ de los puntos que quedan 6--20\,mm por encima del plano, en la
+  franja de las negras.
+  \item El modelo $m_\delta(y)$ vale 1 donde caen las 25 negras desplazadas $\delta$.
+  \item Se elige el desplazamiento que maximiza
+  \begin{equation}
+  S(\delta)=\sum_y o\,m_\delta - \tfrac12\sum_y o\,(1-m_\delta) - \tfrac12\sum_y (1-o)\,m_\delta ,\qquad \delta\in[-20,20]\ \text{cm}.
+  \end{equation}
+  \item El patrón 2--3 se repite cada octava (16.45\,cm), pero los dos extremos del teclado lo hacen único.
+  \item La confianza mide cuánto gana el mejor pico al segundo.
+\end{itemize}
+
+\subsection{Orientar la cintura (lazo visual)}
+La cintura gira $\psi_c$ hasta que la línea media del torso apunta al punto de referencia del teclado, con
+$|\psi_c|\le 12^\circ$. El marco visto con el torso girado es
+\begin{equation}
+(R_k,\bm t_k)\ \mapsto\ \big(R_z(-\psi_c)R_k,\ R_z(-\psi_c)\bm t_k\big).
+\end{equation}
+Antes de girar, se comprueba con el planificador que la pieza se puede tocar. Después de girar se vuelve a
+localizar, hasta que el error lateral sea menor que 2\,mm.
+
+\subsection{Comprobación de la distancia segura}
+\begin{equation}
+0.45 \le x_f \le 0.56\ \text{m},\qquad |z_t - z_t^{\text{config}}| \le 3\ \text{cm}.
+\end{equation}
+Si no se cumple, el programa para y dice si hay que \emph{acercar/alejar} el teclado o \emph{subir/bajar} el parante.
+
+%=====================================================================================
+\section{Cinemática inversa de la mano}
+Para cada mano y posición $p$, el objetivo es el punto de la mano que corresponde a las yemas sobre sus teclas,
+con la palma hacia abajo y un azimut que hace falta para llegar a la línea media. Se resuelve con
+\textbf{mínimos cuadrados amortiguados con límites}:
+\begin{align}
+\bm e &= \begin{pmatrix}\bm p^* - \bm p(\bm q)\\ w_o\,\log\!\big(R^*R(\bm q)\T\big)\end{pmatrix},\qquad w_o=0.3,\\
+\Delta\bm q &= J_w\T\big(J_wJ_w\T + \lambda^2 I\big)^{-1}\bm e,\qquad \lambda = 0.02,\\
+\bm q &\leftarrow \operatorname{clip}\big(\bm q + \min(1,\tfrac{0.25}{\|\Delta\bm q\|})\,\Delta\bm q,\ \bm q_{\min}+0.03,\ \bm q_{\max}-0.03\big),
+\end{align}
+y se itera hasta que $\|\bm p^*-\bm p\|<1$\,mm y el error de orientación sea menor que $1^\circ$.
+
+\textbf{Corrección minimax.} Las yemas no tienen exactamente el paso de las teclas. Con $e_k$ el error lateral de
+cada yema, la mano se corre $c=\tfrac12(\max_k e_k + \min_k e_k)$ para que el peor dedo quede lo más centrado posible.
+El resultado es $\pm2.9$\,mm.
+
+%=====================================================================================
+\section{Fases 6 y 7 — Llevar las manos sin chocar}
+La ruta es reposo $\to$ $h_p=15$\,cm encima de la primera posición (4\,s) $\to$ 5\,cm encima (1\,s) $\to$ las teclas (1\,s).
+Cada tramo usa el mismo perfil de mínimo tirón en el espacio articular:
+\begin{equation}
+\bm q(t)=\bm q_a + (\bm q_b-\bm q_a)\,s(t/T),\qquad \bm q_b = \mathrm{IK}\big(\bm p^*_K + (0,0,h)\big),\ h\in\{0.15,\ 0.05,\ 0\}.
+\end{equation}
+
+\paragraph{Por qué pasar alto.} Mientras se mueve, el brazo real va por detrás y por debajo de la consigna (hasta
+$\sim$5\,cm en las pruebas). Del reposo directo a 5\,cm encima, el modelo daba 6\,cm de holgura con el canto, pero
+en movimiento quedaban 11\,mm. Por eso se exige:
+\begin{equation}
+d_{\text{mueble}} \ge 5\ \text{cm en la ida},\qquad d_{\text{mueble}},\ d_{\text{teclas sin yema}} \ge 1.5\ \text{cm al bajar y tocando},\qquad d_{\text{cuerpo}}\ge 2\ \text{cm}.
+\end{equation}
+
+\paragraph{Peso de los brazos.} Antes de moverlos, el peso de la consigna de los brazos sube de 0 a 1: 12\,s en
+el robot, como en manipulación. El control del cuerpo mezcla esa consigna en su \texttt{rt/lowcmd} (brazos y
+cintura):
+\begin{equation}
+\bm q^{\text{ref}}_{12..26} = (1-w)\,\bm q^{\text{reposo}} + w\,\bm q^{\text{brazo}},\quad w\in[0,1].
+\end{equation}
+
+%=====================================================================================
+\section{Fase 8 — Medir los dedos (\texttt{pianista/medir\_mano.py})}
+\subsection{Error lateral con la cámara}
+En la misma imagen se vuelve a localizar el teclado. Esta vez se busca solo a $\pm1$\,cm de la fase 5, porque las
+manos tapan teclas, y sin contar la zona de las manos. Después:
+\begin{itemize}
+  \item Los dedos son los puntos 3.5--40\,mm por encima de las blancas, en la franja delantera (donde no hay negras).
+  \item Su perfil a lo largo de $y$ se correlaciona con 4 ventanas de 17\,mm centradas donde el modelo pone las
+  yemas, $y_k^{\text{mod}}$, calculadas con la cinemática de las juntas medidas:
+  \begin{equation}
+  \varepsilon_y = \arg\max_{\delta\in[-25,25]\,\text{mm}} S(\delta),\qquad S \text{ como en la fase 5}.
+  \end{equation}
+\end{itemize}
+
+\subsection{Altura por toque}
+Un dedo baja despacio (\texttt{SPEED\_SET}$=40$) hasta que el táctil de la yema supera su valor en reposo en 25
+cuentas. Eso ocurre \emph{antes} de que la tecla se mueva, porque el muelle de la tecla tiene precarga. Con el
+ángulo del dedo $\alpha^*$ en ese instante, el modelo dice que la yema está a la altura $H(\alpha^*)$. Entonces:
+\begin{equation}
+\varepsilon_z = H(\alpha^*) - z_t .
+\end{equation}
+Así no hace falta conocer ni el error del modelo de la mano ni el error de altura de la cámara.
+
+\subsection{Ajuste y comprobación}
+\begin{equation}
+\bm a_{\text{lado}} = (0,\ -\varepsilon_y,\ \varepsilon_z)_K ,\qquad \bm p^*_K \leftarrow \bm p^*_K + \bm a_{\text{lado}} .
+\end{equation}
+Se replanifica con el ajuste y se vuelve a medir. La calibración es BIEN si el residuo es $\le 3$\,mm.
+
+En el sim, con el teclado a 0.50\,m: correcciones de $(-0.8,-1.6)$ y $(+1.3,-1.8)$\,mm (izquierda y derecha) y
+residuos de $-0.7$ y $+0.8$\,mm.
+
+%=====================================================================================
+\section{Fase 9 — Guardar y retirar}
+Se guardan $R_k$, $\bm t_k$, $\bm a_{izq}$ y $\bm a_{der}$ en \texttt{datos/calibracion\_manos/<fecha>.json}.
+La retirada es la ida al revés: dedos abiertos $\to$ 5\,cm $\to$ 15\,cm $\to$ reposo $\to$ peso de los brazos de 1 a 0
+$\to$ brazos abajo $\to$ arnés tenso $\to$ amortiguar.
+
+%=====================================================================================
+\section{Estudio de la distancia (\texttt{herramientas/distancia\_teclado.py})}
+\subsection{Método}
+Para cada $x_f$ se construye la escena con el teclado en $x_f$ y se planifica la pieza. Después se recorren las rutas
+reales de las fases 4, 6, 7 y 8 con 30 puntos por tramo. En cada configuración $\bm q$ se calcula la distancia
+mínima entre los geoms del brazo y la mano ($\mathcal{B}$) y cada conjunto $\mathcal{O}$ (mueble, teclas sin las
+yemas, cuerpo propio):
+\begin{equation}
+d(\bm q) = \min_{g\in\mathcal B,\ h\in\mathcal O} \operatorname{dist}\big(g(\bm q),\,h\big).
+\end{equation}
+La distancia se obtiene con el detector de colisiones de MuJoCo y un margen de 30\,cm en los geoms del brazo:
+devuelve los pares a menos de ese margen con su distancia firmada ($<0$ = penetración).
+
+\subsection{Resultados (\emph{Los peces en el río}, variante \texttt{izq8})}
+\begin{center}\footnotesize\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}cccccccc@{}}
+\toprule
+$x_f$ (m) & Del pecho & Alcance & Mueble (ida) & Mueble/teclas abajo & Cuerpo & $\tau_g$ cadera & ¿Sirve?\\
+\midrule
+0.36 & 23.5 cm & sí & 57 mm & 39 / 32 mm & $-34$ mm & -- & no\\
+0.40 & 27.5 cm & sí & 66 mm & 39 / 32 mm & $-6$ mm & -- & no\\
+0.42 & 29.5 cm & sí & 127 mm & 39 / 32 mm & 8 mm & -- & no\\
+0.45 & 32.5 cm & sí & 127 mm & 39 / 32 mm & 22 mm & 6.5 N·m & sí\\
+0.48 & 35.5 cm & sí & 127 mm & 39 / 32 mm & 22 mm & 7.7 N·m & sí\\
+\textbf{0.50} & \textbf{37.5 cm} & sí & -- & -- & -- & 8.5 N·m & \textbf{recomendada}\\
+0.52 & 39.5 cm & sí & 127 mm & 39 / 32 mm & 22 mm & 9.3 N·m & sí\\
+0.56 & 43.5 cm & sí & 127 mm & 39 / 32 mm & 22 mm & 10.9 N·m & sí\\
+0.60 & 47.5 cm & sí & 127 mm & 39 / 32 mm & 22 mm & 12.4 N·m & sí (lejos)\\
+\bottomrule
+\end{tabular}
+\end{center}
+Notas sobre la tabla:
+\begin{itemize}
+  \item ``Del pecho'' es $x_f$ menos el frente del torso a la altura de las teclas (12.5\,cm).
+  \item El mínimo de 22\,mm al cuerpo está en la subida de los brazos (muñeca contra el muslo), igual en todas
+  las distancias.
+  \item $\tau_g$ es el par de gravedad que pide cada cadera con los brazos al teclado.
+  \item La fila de 0.50\,m no tiene holguras porque no estaba en el barrido de colisiones; está entre 0.48 y 0.52,
+  que cumplen, y la calibración completa en el sim a 0.50\,m salió BIEN.
+\end{itemize}
+
+\paragraph{Lectura.} De cerca, el límite lo pone el \textbf{codo contra el torso}: hace falta $x_f\ge0.45$. De lejos,
+el alcance no limita (hasta 0.72\,m), pero el par de las caderas crece. Cuanto más estirados van los brazos, más se
+adelanta el centro de masas, y lo poco que cede el brazo real pesa más. El punto medio con margen a los dos lados
+es \textbf{0.50\,m}: $\tau_g = 8.5$\,N·m, menos del 8\,\% de los 120\,N·m disponibles.
+
+\paragraph{Muñeca.} En la postura de tocar, el cabeceo de la muñeca queda en su tope de seguridad (el límite menos
+0.03\,rad) para cualquier distancia. Esto lo pide la orientación de la palma, no la distancia. Es un punto a mirar
+en el robot real.
+
+%=====================================================================================
+\section{Parámetros}
+\begin{center}\footnotesize
+\begin{tabular}{@{}lll@{}}
+\toprule
+Parámetro & Valor & Dónde\\
+\midrule
+Distancia segura / recomendada & 0.45--0.56 / 0.50 m & \texttt{calibrar\_manos.X\_MIN, X\_MAX}\\
+Tolerancia de altura de las teclas & 3 cm & \texttt{calibrar\_manos.Z\_TOL}\\
+Altura de paso / segunda parada & 15 / 5 cm & \texttt{tiempos.altura\_paso}, \texttt{H\_ENCIMA}\\
+Tiempos de la ida & 4 s + 1 s + 1 s & \texttt{tiempos.preparacion}, \texttt{T\_TRAMO}\\
+RANSAC del plano & 300 iteraciones, 3 mm, $|n_z|\ge0.995$ & \texttt{vision.\_plano\_ransac}\\
+Giro máximo de la cintura & $12^\circ$ & \texttt{orientar.giro\_max\_deg}\\
+Error lateral para dejar de girar & 2 mm & \texttt{orientar.tol\_lateral}\\
+IK & $\lambda=0.02$, $w_o=0.3$, paso 0.25 rad & \texttt{manip/cinematica.ik}\\
+Toque: velocidad / umbral & 40 / 25 cuentas & \texttt{medir\_mano}\\
+Residuo para dar BIEN & 3 mm & \texttt{calibrar\_manos.fase8}\\
+Holguras exigidas & 5 / 1.5 / 2 cm & \texttt{distancia\_teclado.UMBRAL}\\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{document}

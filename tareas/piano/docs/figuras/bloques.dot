@@ -1,0 +1,44 @@
+digraph G {
+  graph [rankdir=TB, fontname="DejaVu Sans", fontsize=11, nodesep=0.35, ranksep=0.45, bgcolor="white", pad=0.2];
+  node  [shape=box, style="rounded,filled", fontname="DejaVu Sans", fontsize=10, fillcolor="#f3f4f6", color="#6b7280", margin="0.12,0.06"];
+  edge  [fontname="DejaVu Sans", fontsize=9, color="#4b5563"];
+
+  subgraph cluster_in { label="Entradas"; style="rounded,dashed"; color="#9ca3af"; fontsize=10;
+    part [label="Partitura\n(canciones/*.yaml)", fillcolor="#fff7ed"];
+    d435 [label="D435\nprofundidad IR1 + IR", fillcolor="#fff7ed"];
+    ls   [label="rt/lowstate\nencoders + IMU torso", fillcolor="#fff7ed"];
+    tac  [label="Manos RH56DFTP\nángulo + táctil (Modbus)", fillcolor="#fff7ed"];
+    cal  [label="Calibración\ncámara-torso (AX=YB)", fillcolor="#fff7ed"];
+  }
+
+  subgraph cluster_s1 { label="Secuencia 1 · Arranque y estabilidad (arranque.py)"; style="rounded"; color="#2563eb"; fontsize=10;
+    s1 [label="Máquina de estados:\namortiguado → grúa endereza → control ON\n→ grúa afloja → brazos al reposo", fillcolor="#dbeafe"];
+  }
+  subgraph cluster_s2 { label="Secuencia 2 · Detección y orientación (vision.py, orientar.py)"; style="rounded"; color="#059669"; fontsize=10;
+    loc [label="Localizar teclado\nRANSAC plano · recta del canto\ncorrelación del patrón de negras", fillcolor="#d1fae5"];
+    ori [label="Giro de cintura\n(lazo visual, error < 2 mm)", fillcolor="#d1fae5"];
+  }
+  subgraph cluster_s3 { label="Secuencia 3 · Medir la mano (medir_mano.py)"; style="rounded"; color="#7c3aed"; fontsize=10;
+    lat [label="Lateral: dedos en la nube\ncorrelación con el modelo", fillcolor="#ede9fe"];
+    toq [label="Altura: toque lento\nhasta el táctil", fillcolor="#ede9fe"];
+  }
+  subgraph cluster_plan { label="Plan (antes de tocar; plan.py, digitacion.py)"; style="rounded"; color="#b45309"; fontsize=10;
+    dig [label="Digitación: programación dinámica\n2 manos · blancas/negras · apartarse", fillcolor="#fef3c7"];
+    ik  [label="Poses: IK por mínimos cuadrados\namortiguados con límites\n+ minimax lateral + azimut alternativo", fillcolor="#fef3c7"];
+    tr  [label="Trayectorias de mínima sacudida\n+ órdenes de dedo con anticipo", fillcolor="#fef3c7"];
+  }
+  subgraph cluster_rt { label="Tiempo real"; style="rounded"; color="#dc2626"; fontsize=10;
+    br  [label="BRAZO · rt/arm_sdk 200 Hz\nPD + gravedad g(q)/kp + integral", fillcolor="#fee2e2"];
+    mn  [label="MANOS · Modbus\nANGLE_SET + FORCE_SET", fillcolor="#fee2e2"];
+    cu  [label="CUERPO SENTADO · rt/lowcmd 500 Hz\npiernas+cintura PD · caderas con IMU\nmezcla rt/arm_sdk · cortes", fillcolor="#fee2e2"];
+  }
+  rob [label="H1-2 (sim MuJoCo o robot real)\n27 motores · 2 manos · teclado", shape=box3d, fillcolor="#e5e7eb"];
+
+  ls -> s1; s1 -> cu [label="orden / fase"];
+  d435 -> loc; cal -> loc; loc -> ori; ori -> cu [label="cintura"]; ori -> loc [label="volver a mirar", style=dashed];
+  loc -> lat [label="marco teclado"]; d435 -> lat; tac -> toq; lat -> ik [label="ajuste por mano"]; toq -> ik;
+  part -> dig; loc -> ik [label="marco (Rk, tk)"]; dig -> ik -> tr;
+  tr -> br [label="q(t)"]; tr -> mn [label="registros(t)"];
+  br -> cu [label="rt/arm_sdk"]; cu -> rob [label="rt/lowcmd"]; mn -> rob;
+  rob -> ls [style=dashed, constraint=false]; ls -> br [style=dashed, label="encoders"]; ls -> cu [style=dashed, label="IMU"];
+}

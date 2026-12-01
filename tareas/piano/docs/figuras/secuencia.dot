@@ -1,0 +1,11 @@
+digraph S {
+  graph [rankdir=LR, fontname="DejaVu Sans", fontsize=10, nodesep=0.25, ranksep=0.3, pad=0.15];
+  node  [shape=box, style="rounded,filled", fontname="DejaVu Sans", fontsize=9, fillcolor="#f3f4f6", color="#6b7280"];
+  edge  [color="#4b5563"];
+  a [label="Amortiguado\n+ arnés", fillcolor="#dbeafe"]; b [label="Enderezar\n(grúa)", fillcolor="#dbeafe"];
+  c [label="Control IMU\nON", fillcolor="#dbeafe"]; d [label="Aflojar\narnés", fillcolor="#dbeafe"];
+  e [label="Brazos\nal reposo", fillcolor="#dbeafe"]; f [label="Localizar\nteclado", fillcolor="#d1fae5"];
+  g [label="Girar\ncintura", fillcolor="#d1fae5"]; h [label="Medir\nmano", fillcolor="#ede9fe"];
+  i [label="Tocar", fillcolor="#fee2e2"]; j [label="Cierre:\nbrazos abajo,\narnés tenso,\namortiguar", fillcolor="#e5e7eb"];
+  a->b->c->d->e->f->g->h->i->j; g->f [style=dashed, label=" lazo"];
+}

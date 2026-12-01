@@ -1,0 +1,316 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-noshorthands]{babel}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{tcolorbox}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black}
+\decimalpoint
+
+\newtcolorbox{caja}[1]{colback=blue!3,colframe=blue!45!black,title=#1,fonttitle=\bfseries}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\sat}{\operatorname{sat}}
+
+\title{Espalda recta del H1-2 sentado\\[2pt]\large Matemática de cada fase: lecturas, control y seguridad}
+\author{Código: \texttt{tareas/piano/espalda\_recta.py}\\ \texttt{pianista/postura.py} y \texttt{pianista/cuerpo\_sentado.py}}
+\date{30 de noviembre de 2026}
+
+\begin{document}
+\maketitle
+
+\section*{Resumen}
+El H1-2 está sentado en una silla cualquiera, en modo \emph{debug} (L2+R2): nadie más sostiene el cuerpo.
+Un único proceso publica \texttt{rt/lowcmd} a 500\,Hz para los 27 motores. Las \textbf{caderas} (\texttt{hip\_pitch})
+mantienen el torso derecho combinando tres cosas:
+\begin{itemize}
+  \item compensación de gravedad con el modelo;
+  \item un PD sobre el cabeceo absoluto que mide la IMU;
+  \item una integral que corre la consigna de la cadera.
+\end{itemize}
+Rodillas, tobillos, cintura y brazos se sujetan con un PD en la postura medida. El operador activa cada fase con Enter.
+
+\tableofcontents
+\bigskip
+
+%=====================================================================================
+\section{Notación y modelo}
+
+\begin{tabular}{@{}ll@{}}
+$q_j,\ \dot q_j$ & ángulo y velocidad del motor $j$ (encoders, \texttt{rt/lowstate}), $j=0,\dots,26$\\
+$\theta$, $\phi$ & cabeceo y alabeo del torso (IMU de \texttt{torso\_link}); $\theta>0$: inclinado hacia delante\\
+$\omega_y$ & velocidad angular de cabeceo (giróscopo, eje $y$)\\
+$\Delta t$ & periodo de control $=1/500\ \text{s}=2$\,ms\\
+$m_a$ & masa del cuerpo de arriba (pelvis, torso, brazos y manos) $=48.2$\,kg\\
+$\bm p_{CM}$ & centro de masas del cuerpo de arriba\\
+$\hat{\bm a}_i,\ \bm p_i$ & eje y posición de la cadera $i\in\{\text{izq},\text{der}\}$\\
+$g$ & $9.81\ \text{m/s}^2$
+\end{tabular}
+
+\medskip
+\noindent\textbf{Índices de motor (orden \texttt{unitree\_hg})}:
+\begin{itemize}
+  \item 0--5 pierna izquierda (guiñada, cabeceo, alabeo de cadera; rodilla; cabeceo y alabeo de tobillo);
+  \item 6--11 pierna derecha;
+  \item 12 cintura;
+  \item 13--19 brazo izquierdo y 20--26 brazo derecho.
+\end{itemize}
+Por lo tanto, las caderas son $j\in\{1,7\}$, las rodillas $\{3,9\}$ y los tobillos $\{4,10\}$.
+
+\paragraph{Ley que aplica cada motor.} El driver de cada motor ejecuta, con lo que recibe en \texttt{rt/lowcmd}:
+\begin{equation}
+\tau_j \;=\; k_{p,j}\,\big(q_j^{\mathrm{ref}} - q_j\big) \;+\; k_{d,j}\,\big(\dot q_j^{\mathrm{ref}} - \dot q_j\big) \;+\; \tau_j^{\mathrm{ff}}
+\label{eq:motor}
+\end{equation}
+Nosotros elegimos $q^{\mathrm{ref}}$, $\dot q^{\mathrm{ref}}=0$, $k_p$, $k_d$ y $\tau^{\mathrm{ff}}$ en cada ciclo.
+
+%=====================================================================================
+\section{Fase 0 — Leer (no se publica nada)}
+
+\subsection{Orientación del torso a partir del cuaternión de la IMU}
+Con el cuaternión $\bm q = (q_w, q_x, q_y, q_z)$:
+\begin{align}
+\phi   &= \operatorname{atan2}\!\big(2(q_w q_x + q_y q_z),\ 1 - 2(q_x^2 + q_y^2)\big) \qquad\text{(alabeo)}\\
+\theta &= \arcsin\!\Big(\sat_{[-1,1]}\big(2(q_w q_y - q_z q_x)\big)\Big) \qquad\text{(cabeceo)}
+\end{align}
+
+\subsection{Postura de las piernas: describe la silla}
+\begin{equation}
+\bar q_{\text{cadera}} = \tfrac12(q_1+q_7),\qquad
+\bar q_{\text{rodilla}} = \tfrac12(q_3+q_9),\qquad
+\bar q_{\text{tobillo}} = \tfrac12(q_4+q_{10})
+\end{equation}
+La planta queda paralela al suelo cuando $q_{\text{cadera}} + q_{\text{rodilla}} + q_{\text{tobillo}} \approx 0$.
+
+\subsection{Condiciones para seguir}
+\begin{itemize}
+  \item frecuencia de \texttt{rt/lowstate} $\ge 100$\,Hz;
+  \item mensajes de \texttt{rt/lowcmd} de otro programa $=0$;
+  \item \texttt{CheckMode} $=$ \texttt{''} (debug de verdad: con \texttt{'ai'} el robot ignora \texttt{rt/lowcmd});
+  \item ningún motor con error;
+  \item $|\bar q_{\text{cadera}}|\ge 45^\circ$ y $|\bar q_{\text{rodilla}}|\ge 45^\circ$ (está sentado).
+\end{itemize}
+
+%=====================================================================================
+\section{Fase 1 — Subir el arnés}
+Amortiguado, el torso cae hacia delante (en el sim, $\theta\approx+9.7^\circ$) hasta que lo para el cable.
+El operador sube la grúa hasta que
+\begin{equation}
+|\theta| < 1^\circ ,
+\end{equation}
+y el programa no sigue si $|\theta|>3^\circ$.
+
+En el simulador, el operador simulado recoge cable a $v=0.01$\,m/s, en pasos de $v\,\Delta t_g$ con $\Delta t_g=20$\,ms,
+y como mucho $10$\,cm:
+\begin{equation}
+L_{k+1} = L_k - v\,\Delta t_g \quad\text{mientras } |\theta|>1^\circ .
+\end{equation}
+
+%=====================================================================================
+\section{Fase 2 — Activar el control de orientación}
+
+\subsection{Postura de referencia: cualquier silla}
+En el instante $t_0$ en que se activa, se guarda lo medido:
+\begin{equation}
+\bm q^{\mathrm{nom}}_{0..11} = \bm q_{0..11}(t_0)\ \ \text{(piernas, tal como están)},\qquad
+q^{\mathrm{nom}}_{12} = 0\ \ \text{(cintura al centro)},\qquad
+\bm q^{\mathrm{br}} = \bm q_{13..26}(t_0).
+\end{equation}
+No hay ángulos fijos de ``silla ideal''. La cadera se ajusta después con la integral de la IMU (ec.~\ref{eq:qref}).
+
+\subsection{Entrada suave: mínimo tirón}
+Con $s(x) = 10x^3 - 15x^4 + 6x^5$ (perfil de mínimo tirón, con $s(0)=0$, $s(1)=1$ y $s'=s''=0$ en los extremos),
+$x = (t-t_0)/T_p$ y $T_p = 2$\,s:
+\begin{equation}
+\bm q^{\mathrm{ref}}(t) = \bm q(t_0) + \big(\bm q^{\mathrm{obj}} - \bm q(t_0)\big)\, s(x),\qquad
+f_g(t) = s(x)\ \ \text{(peso de la compensación de gravedad)} .
+\end{equation}
+Después, el lazo de la IMU entra en rampa lineal en $T_{imu}=1$\,s:
+\begin{equation}
+f(t)=\min\!\Big(1,\ \frac{t-t_1}{T_{imu}}\Big).
+\end{equation}
+
+\subsection{Ley de control de las caderas}
+\begin{caja}{{Ley de control de cada cadera ($j\in\{1,7\}$), cada 2 ms}}
+\vspace{-6pt}
+\begin{align}
+e &= \theta - \theta_{\mathrm{ref}},\qquad \theta_{\mathrm{ref}} = 0\ \ \text{(espalda recta)}\\[2pt]
+I_k &= \sat_{\pm I_{\max}}\!\big(I_{k-1} + K_i\, e\, \Delta t\big)\quad(\text{solo si } f>0),\qquad I_{\max}=8^\circ \\[2pt]
+q_j^{\mathrm{ref}} &= q_j^{\mathrm{nom}} + f\, I_k \label{eq:qref}\\[2pt]
+\tau_j^{\mathrm{ff}} &= \sat_{\pm 120\ \text{N·m}}\!\Big(f_g\,\tau_{g,j} + f\,\big(K\,e + D\,\omega_y\big)\Big) \label{eq:tff}
+\end{align}
+Se publica con $k_p=200$ y $k_d=5$ (ec.~\ref{eq:motor}). Valores: $K=500$\,N·m/rad, $D=50$\,N·m·s/rad, $K_i=0.5$\,s$^{-1}$.
+\end{caja}
+
+Cada término tiene su función:
+\begin{itemize}
+  \item \textbf{$K e + D\omega_y$:} rigidez y amortiguamiento del \emph{cabeceo absoluto}. El PD del motor solo ve el
+    ángulo de la cadera relativo al muslo, y el muslo también se hunde un poco en la silla.
+  \item \textbf{La integral $I$:} corrige en régimen lo que el modelo no sabe (masas, la blandura de la silla). Lo hace
+    moviendo la \emph{consigna} de la cadera; en el sim se estabiliza en $\approx -2.9^\circ$.
+  \item \textbf{$\tau_g$:} da por adelantado el par del peso. Así la cadera no tiene que ceder antes de que el PD reaccione.
+\end{itemize}
+
+\subsection{Compensación de gravedad}
+El cuerpo de arriba es el conjunto $\mathcal{A}$ de cuerpos que cuelgan de la pelvis, sin las piernas. Su centro de masas es:
+\begin{equation}
+\bm p_{CM} = \frac{\sum_{k\in\mathcal A} m_k\,\bm p_k}{\sum_{k\in\mathcal A} m_k},\qquad m_a = \sum_{k\in\mathcal A} m_k .
+\end{equation}
+Las posiciones $\bm p_k$ salen de la cinemática directa del MJCF con los encoders medidos. Para la orientación de la
+pelvis se usa la de la IMU del torso sin el giro de la cintura $c=q_{12}$:
+\begin{equation}
+\bm q_{\text{pelvis}} = \bm q_{\text{torso}} \otimes \Big(\cos\tfrac{-c}{2},\,0,\,0,\,\sin\tfrac{-c}{2}\Big).
+\end{equation}
+El par que cada cadera tiene que dar para sostener el peso se reparte por igual entre las dos:
+\begin{equation}
+\tau_{g,i} = \tfrac12\;\hat{\bm a}_i\cdot\Big[(\bm p_{CM} - \bm p_i)\times\big(-m_a\, g\,\hat{\bm z}\big)\Big].
+\end{equation}
+Cuando los brazos se adelantan, $\bm p_{CM}$ avanza y $\tau_g$ crece. Sentado con los brazos colgando, el centro de
+masas queda $0.33$\,m por encima del eje de la cadera y $1.7$\,cm por delante, así que $\tau_g\approx 2$--$4$\,N·m por cadera.
+
+\subsection{Resto de articulaciones: PD a la postura medida}
+\begin{equation}
+\tau_j^{\mathrm{ff}} = 0,\qquad q_j^{\mathrm{ref}} = q_j^{\mathrm{nom}}
+\end{equation}
+\begin{center}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Articulación & $k_p$ (N·m/rad) & $k_d$ (N·m·s/rad) & Consigna\\
+\midrule
+Cadera: guiñada y alabeo & 200 & 5 & medida\\
+Rodilla & 300 & 8 & medida\\
+Tobillo: cabeceo y alabeo & 40 & 2 & medida (planta apoyada)\\
+Cintura & 200 & 5 & 0\\
+Brazos (14) & 100 & 2 & medida (colgando)\\
+\bottomrule
+\end{tabular}
+\end{center}
+El alabeo del torso \textbf{no se puede corregir sentado}: con el muslo horizontal, el eje del alabeo de la cadera
+queda vertical. Lo aguantan los dos muslos apoyados; el control solo lo vigila (corte en la sección~\ref{sec:cortes}).
+
+\subsection{El mensaje \texttt{rt/lowcmd}}
+Cada 2\,ms se publica un \texttt{unitree\_hg::LowCmd\_} con:
+\begin{itemize}
+  \item \texttt{mode\_pr}$=0$;
+  \item \texttt{mode\_machine} copiado de \texttt{rt/lowstate} (6 en el H1-2 del laboratorio);
+  \item para cada uno de los 27 motores: \texttt{mode}$=1$ y $(q^{\mathrm{ref}},\dot q^{\mathrm{ref}},k_p,k_d,\tau^{\mathrm{ff}})$;
+  \item el CRC32 del mensaje.
+\end{itemize}
+Es el mismo mensaje en el simulador (dominio DDS 1, interfaz \texttt{lo}) y en el robot (dominio 0, \texttt{eth0}).
+
+%=====================================================================================
+\section{Fase 3 — Aflojar el arnés}
+El operador baja la grúa hasta dejar $\approx 5$\,cm de cable flojo; en el sim, a $0.02$\,m/s y con la carga en el cable
+$<1\%$ del peso. Desde ese momento todo el peso lo sostiene la ley (\ref{eq:tff}).
+
+El torso se da por \textbf{derecho} cuando, con el lazo entero ($f=1$), se cumple durante $1$\,s seguido:
+\begin{equation}
+|\theta - \theta_{\mathrm{ref}}| < 0.3^\circ .
+\end{equation}
+
+%=====================================================================================
+\section{Fase 4 — Mantener}
+Se muestrea $\theta$ cada $0.2$\,s ($\theta_1,\dots,\theta_N$) y se evalúa:
+\begin{equation}
+\bar\theta = \frac1N\sum_{n}\theta_n,\qquad \theta_{\max} = \max_n |\theta_n|,
+\qquad \text{BIEN si } \theta_{\max} < 1^\circ .
+\end{equation}
+
+%=====================================================================================
+\section{Cierre y amortiguamiento}
+El operador vuelve a tensar el arnés y después todo pasa a amortiguado en $T_a=1$\,s, con $a=\min(1,(t-t_a)/T_a)$:
+\begin{equation}
+k_p(t) = k_p^0\,(1-a),\qquad \tau^{\mathrm{ff}}(t) = \tau^{\mathrm{ff},0}(1-a),\qquad
+k_d(t) = k_d^0 + \big(k_d^{\mathrm{am}} - k_d^0\big)\,a ,
+\end{equation}
+con $k_d^{\mathrm{am}} = 8$ en piernas y cintura y $3$ en brazos. Al final solo queda $\tau=-k_d^{\mathrm{am}}\,\dot q$,
+igual que el modo debug. Nunca se deja de publicar con rigidez.
+
+%=====================================================================================
+\section{Cortes automáticos de seguridad}\label{sec:cortes}
+En cada ciclo, si se cumple cualquiera de estas condiciones se pasa a amortiguar (sección anterior),
+aunque el arnés esté flojo:
+\begin{equation}
+t - t_{\text{último lowstate}} > 0.1\ \text{s}
+\qquad\text{o}\qquad
+\max\big(|\phi|,|\theta|\big) > 15^\circ .
+\end{equation}
+
+%=====================================================================================
+\section{¿Por qué es estable? Modelo linealizado del cabeceo}
+Se modela el cuerpo de arriba como un péndulo invertido que gira alrededor del eje de las caderas. Las hipótesis son:
+\begin{itemize}
+  \item el muslo está fijo en la silla, así que un giro del torso $\delta\theta$ cambia la cadera en $\delta q = \delta\theta$;
+  \item las dos caderas actúan igual.
+\end{itemize}
+Con $J$ el momento de inercia del cuerpo de arriba respecto del eje de las caderas y $\ell$ la altura del centro de
+masas sobre ese eje:
+\begin{equation}
+J\,\ddot\theta = m_a\,g\,\ell\,\theta \;-\; 2\big[(K+k_p)\,\theta + (D+k_d)\,\dot\theta + k_p K_i\!\int\!\theta\,dt\big] \;+\; 2\tau_g .
+\end{equation}
+Si $\tau_g$ es exacta, se cancela con el término de gravedad ($2\tau_g \approx -m_a g \ell\theta$), y queda:
+\begin{equation}
+J\,\dddot{\vartheta} + c\,\ddot\vartheta + k\,\dot\vartheta + k_I\,\vartheta = 0,
+\qquad \vartheta=\!\int\!\theta,\quad c = 2(D+k_d),\ \ k = 2(K+k_p),\ \ k_I = 2k_pK_i .
+\end{equation}
+
+\noindent\textbf{Valores del modelo:} $J = 6.71$\,kg·m$^2$, $m_a=48.2$\,kg y $\ell=0.33$\,m (con los brazos colgando).
+
+\begin{itemize}
+  \item \textbf{Parte PD:} $k = 1400$\,N·m/rad y $c = 110$\,N·m·s/rad, de donde
+  \[
+  \omega_n=\sqrt{k/J} = 14.4\ \text{rad/s}\ (2.3\ \text{Hz}),\qquad
+  \zeta = \frac{c}{2\sqrt{kJ}} = 0.57 .
+  \]
+  \item \textbf{Si no hubiera compensación de gravedad:} la rigidez efectiva baja a $k - m_a g\ell = 1400-154 = 1246$\,N·m/rad.
+  Sigue siendo positiva: el PD solo ya aguanta el péndulo, y $\tau_g$ evita que la cadera tenga que ceder.
+  \item \textbf{Con la integral} ($k_I = 200$): el criterio de Routh para $J s^3 + c s^2 + k s + k_I$ pide
+  $c\,k > J\,k_I$, es decir $154\,000 > 1\,342$. Se cumple con mucho margen. La integral es lenta a propósito:
+  solo corrige en régimen.
+\end{itemize}
+
+\noindent Estos números se calcularon a partir del MJCF. En el robot real los motores son más blandos y hay retardo
+(unos pocos ms), lo que baja el margen. Por eso la primera prueba conviene hacerla con las ganancias a la mitad.
+
+%=====================================================================================
+\section{Resultados en el simulador (MuJoCo, 2026-11-30)}
+\begin{center}\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Silla & Banco & Piernas medidas (cad./rod./tob.) & $\theta_{\max}$ al aflojar & $\theta_{\max}$ sentado\\
+\midrule
+Nominal & 40\,cm & $-103^\circ / 94^\circ / 4^\circ$ & $0.68^\circ$ & $0.26^\circ$\\
+Baja & 31\,cm & $-107^\circ / 125^\circ / -28^\circ$ & $0.50^\circ$ & $0.26^\circ$\\
+Alta (muslo hacia abajo) & 43\,cm & $-91^\circ / 88^\circ / 13^\circ$ & $1.11^\circ$ & $0.26^\circ$\\
+Pies colgando 5\,cm & 45\,cm & $-103^\circ / 94^\circ / 5^\circ$ & $0.88^\circ$ & $0.26^\circ$\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+%=====================================================================================
+\section{Tabla de parámetros}
+\begin{center}\footnotesize
+\begin{tabular}{@{}llll@{}}
+\toprule
+Símbolo & Valor & Dónde & Qué es\\
+\midrule
+$K$ & 500 N·m/rad & \texttt{cuerpo.imu\_kp} & rigidez del cabeceo (por cadera)\\
+$D$ & 50 N·m·s/rad & \texttt{cuerpo.imu\_kd} & amortiguamiento del cabeceo\\
+$K_i$ & 0.5 s$^{-1}$ & \texttt{cuerpo.imu\_ki} & integral sobre la consigna de la cadera\\
+$I_{\max}$ & $8^\circ$ & \texttt{imu\_integral\_max\_deg} & tope de la integral\\
+$\tau_{\max}$ & 120 N·m & \texttt{par\_cadera\_max} & saturación del par de la cadera\\
+$T_p$ & 2 s & \texttt{t\_postura} & entrada con mínimo tirón\\
+$T_{imu}$ & 1 s & \texttt{rampa\_imu} & rampa del lazo de la IMU\\
+$T_a$ & 1 s & \texttt{t\_amortiguar} & rampa de amortiguar\\
+corte & $15^\circ$ / 0.1 s & \texttt{inclinacion\_corte\_deg} / \texttt{t\_sin\_estado} & cortes\\
+$f_c$ & 500 Hz & \texttt{cuerpo.hz} & frecuencia de \texttt{rt/lowcmd}\\
+tolerancias & $1^\circ$, $3^\circ$, $0.3^\circ$, $1^\circ$ & \texttt{espalda\_recta.py} & fases 1, 3 y 4\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\end{document}

@@ -1,0 +1,17 @@
+# Para Elisa (Für Elise, L. van Beethoven, WoO 59, 1810; dominio público). El tema del principio,
+# solo la melodía (las semicorcheas del acompañamiento de la izquierda van en la línea).
+# Compás 3/8; duraciones en SEMICORCHEAS (6 por compás); el primer compás es la anacrusa (con un
+# silencio delante: el formato no tiene compases incompletos).
+# Prueba de las negras: Mi5 y Re#5 alternando (blanca, negra, blanca...) y Sol#4.
+# Tempo habitual: semicorchea ~ 300/min (Poco moto). Para el robot: 60 (adelantar y retroceder la
+# mano 5 cm entre Mi5 y Re#5 en cada nota; herramientas/velocidad.py).
+titulo: Para Elisa
+compas: [3, 8]
+unidad: semicorchea
+tempo: 60
+tempo_original: 300
+notas: >
+  R:4 E5:1 D#5:1 |
+  E5:1 D#5:1 E5:1 B4:1 D5:1 C5:1 | A4:2 R:1 C4:1 E4:1 A4:1 | B4:2 R:1 E4:1 G#4:1 B4:1 |
+  C5:2 R:1 E4:1 E5:1 D#5:1 |
+  E5:1 D#5:1 E5:1 B4:1 D5:1 C5:1 | A4:2 R:1 C4:1 E4:1 A4:1 | B4:2 R:1 E4:1 C5:1 B4:1 | A4:6

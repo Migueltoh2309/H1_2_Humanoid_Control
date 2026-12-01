@@ -1,0 +1,34 @@
+# Los peces en el río (izquierda una octava abajo). Importada de los_peces_en_el_rio_completo_Am_blancas_119bpm.json (herramientas/importar_json.py).
+# La menor natural (solo teclas blancas); compás 2/4 a 119 negras/min: semicorchea 126 ms. Sin la cuenta inicial.
+# Mano izquierda movida -1 octava(s): con el pulgar recogido, las dos RH56 no caben a una tecla de distancia.
+# Digitación del JSON (referencia; la decide pianista/digitacion.py): A4=der-INDEX, B4=der-MIDDLE, C5=der-RING, D5=der-PINKY, E3=izq-MIDDLE, G3=izq-INDEX
+titulo: Los peces en el río (izquierda una octava abajo)
+unidad: semicorchea
+tempo: 357            # semicorcheas por minuto = 75 % (89 negras/min): a 476 el mismo dedo no repite Do5 cada 0.25 s (282/372); al 75 %, 369/372 en el sim
+tempo_original: 476
+notas: >
+  C5:4 C5:2 C5:2 C5:4 C5:2 C5:2 D5:2 C5:2 D5:2 C5:2 B4:4 R:2 B4:1 C5:1 D5:2 C5:2
+  D5:2 C5:2 B4:4 B4:2 A4:2 G3:2 A4:2 B4:2 C5:2 A4:4 R:4 C5:4 C5:2 C5:2 C5:4 B4:2
+  A4:2 B4:2 A4:2 B4:2 G3:2 E3:8 D5:4 D5:2 D5:2 D5:4 C5:2 B4:2 C5:2 B4:2 C5:2 B4:2
+  A4:4 R:4 C5:4 C5:2 C5:2 C5:4 B4:2 A4:2 B4:2 A4:2 B4:2 G3:2 E3:8 D5:4 D5:2 D5:2
+  D5:4 C5:2 B4:2 C5:2 B4:2 C5:2 B4:2 A4:4 R:2 A4:1 B4:1 C5:2 C5:2 C5:2 C5:2 C5:4
+  C5:2 C5:2 D5:2 C5:2 D5:2 C5:2 B4:2 B4:2 R:2 B4:1 C5:1 D5:2 C5:2 D5:2 C5:2 B4:4
+  B4:2 A4:2 G3:2 A4:2 B4:2 C5:2 A4:2 A4:2 R:4 C5:4 C5:2 C5:2 C5:4 C5:2 C5:2 D5:2
+  C5:2 D5:2 C5:2 B4:4 R:2 B4:1 C5:1 D5:2 C5:2 D5:2 C5:2 B4:4 B4:2 A4:2 G3:2 A4:2
+  B4:2 C5:2 A4:4 R:20 C5:4 C5:2 C5:2 C5:4 C5:2 C5:2 D5:2 C5:2 D5:2 C5:2 B4:4 R:2
+  B4:1 C5:1 D5:2 C5:2 D5:2 C5:2 B4:4 B4:2 A4:2 G3:2 A4:2 B4:2 C5:2 A4:4 R:4 C5:4
+  C5:2 C5:2 C5:4 B4:2 A4:2 B4:2 A4:2 B4:2 G3:2 E3:8 D5:4 D5:2 D5:2 D5:4 C5:2 B4:2
+  C5:2 B4:2 C5:2 B4:2 A4:4 R:4 C5:4 C5:2 C5:2 C5:4 B4:2 A4:2 B4:2 A4:2 B4:2 G3:2
+  E3:8 D5:4 D5:2 D5:2 D5:4 C5:2 B4:2 C5:2 B4:2 C5:2 B4:2 A4:4 R:2 A4:1 B4:1 C5:2
+  C5:2 C5:2 C5:2 C5:4 C5:2 C5:2 D5:2 C5:2 D5:2 C5:2 B4:2 B4:2 R:2 B4:1 C5:1 D5:2
+  C5:2 D5:2 C5:2 B4:4 B4:2 A4:2 G3:2 A4:2 B4:2 C5:2 A4:2 A4:2 R:4 C5:4 C5:2 C5:2
+  C5:4 C5:2 C5:2 D5:2 C5:2 D5:2 C5:2 B4:4 R:2 B4:1 C5:1 D5:2 C5:2 D5:2 C5:2 B4:4
+  B4:2 A4:2 G3:2 A4:2 B4:2 C5:2 A4:4 R:20 C5:4 C5:2 C5:2 C5:4 C5:2 C5:2 D5:2 C5:2
+  D5:2 C5:2 B4:4 R:2 B4:1 C5:1 D5:2 C5:2 D5:2 C5:2 B4:4 B4:2 A4:2 G3:2 A4:2 B4:2
+  C5:2 A4:4 R:4 C5:4 C5:2 C5:2 C5:4 B4:2 A4:2 B4:2 A4:2 B4:2 G3:2 E3:8 D5:4 D5:2
+  D5:2 D5:4 C5:2 B4:2 C5:2 B4:2 C5:2 B4:2 A4:4 R:4 C5:4 C5:2 C5:2 C5:4 B4:2 A4:2
+  B4:2 A4:2 B4:2 G3:2 E3:8 D5:4 D5:2 D5:2 D5:4 C5:2 B4:2 C5:2 B4:2 C5:2 B4:2 A4:4
+  R:2 A4:1 B4:1 C5:2 C5:2 C5:2 C5:2 C5:4 C5:2 C5:2 D5:2 C5:2 D5:2 C5:2 B4:2 B4:2
+  R:2 B4:1 C5:1 D5:2 C5:2 D5:2 C5:2 B4:4 B4:2 A4:2 G3:2 A4:2 B4:2 C5:2 A4:2 A4:2
+  R:4 C5:4 C5:2 C5:2 C5:4 C5:2 C5:2 D5:2 C5:2 D5:2 C5:2 B4:4 R:2 B4:1 C5:1 D5:2
+  C5:2 D5:2 C5:2 B4:4 B4:2 A4:2 G3:2 A4:2 B4:2 C5:2 A4:8

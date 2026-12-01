@@ -1,0 +1,204 @@
+# Pianista H1-2 sentado. Medidas en metros y segundos; marco = torso_link del robot sentado
+# (x adelante, y a la izquierda, z arriba; origen en la pelvis), salvo donde dice "mundo".
+
+# ---------------------------------------------------------------- postura sentado
+sentado:
+  cadera: -1.57          # hip_pitch (muslo horizontal hacia delante)
+  rodilla: 1.57          # knee (espinilla vertical)
+  tobillo: 0.0           # ankle_pitch (planta en el suelo)
+  # con estos ángulos la planta queda 0.629 m por debajo de la pelvis y la cara de abajo del
+  # muslo 0.23 m por debajo (MJCF): banco de 0.40 m
+  banco:
+    alto: 0.40           # mundo: tablero del banco
+    x: [-0.22, 0.22]     # fondo del banco en el marco de la pelvis (el muslo apoya hasta la rodilla)
+    ancho: 0.50
+
+# ---------------------------------------------------------------- teclado
+# Teclado Yamaha PSR-E323: 61 teclas, 5 octavas (Do2-Do7 en MIDI; Do1-Do6 en el manual de Yamaha), de tamaño NORMAL (tecla blanca 23.5 mm de paso). Con la palma
+# hacia abajo los dedos de la Inspire quedan a ~22 mm uno de otro: las cuatro yemas caen sobre
+# cuatro blancas seguidas con <= 3 mm de error (herramientas/medir_dedos.py).
+teclado:
+  midi_min: 36           # Do2
+  midi_max: 96           # Do7 (61 teclas, 5 octavas: lo que pide el usuario)
+  paso_blanca: 0.0235
+  hueco: 0.001           # entre teclas blancas
+  largo_blanca: 0.150
+  largo_negra: 0.095
+  ancho_negra: 0.0137
+  alto_negra: 0.012      # sobre la blanca
+  grosor: 0.020
+  recorrido: 0.010       # hundimiento al fondo (en la punta)
+  umbral_nota: 0.006     # hundimiento con el que suena (en la punta)
+  fuerza_ini: 0.5        # N en la punta para empezar a bajar (teclado digital: ~50 gf)
+  fuerza_fondo: 1.0      # N en la punta al fondo
+  # posición nominal en el marco del torso (el robot sentado mirando a +x)
+  x_frente: 0.45         # canto delantero de las blancas
+  z_teclas: 0.08         # cara de arriba de las blancas (mundo ~0.71 m con la pelvis a 0.629)
+  y_do4: 0.1058          # centro del Do central: la frontera Sol4|La4 en la línea media
+  # mueble: Yamaha PSR-E323 (manual: 945 x 369 x 132 mm, 4.9 kg; 61 teclas de tamaño normal)
+  modelo: Yamaha PSR-E323
+  mueble:
+    ancho: 0.945
+    fondo: 0.369
+    alto: 0.132          # en lo más alto (el panel de atrás)
+    alto_teclas: 0.080   # APROX.: cara de las blancas sobre el suelo del mueble (medir en el real)
+    labio: 0.010         # APROX.: el mueble asoma delante del canto de las teclas
+    alto_mejillas: 0.012 # APROX.: los laterales sobresalen de las blancas
+
+# ---------------------------------------------------------------- manos
+mano:
+  # orientación de la muñeca al tocar: dedos hacia delante y abajo (elevación negativa) y
+  # girados hacia dentro (azimut): sin el giro la mano izquierda no pasa de y = +8 cm (tope de
+  # alabeo del hombro) y no llega a la línea media; con 10 grados llega a +1 cm
+  elevacion: -15.0       # grados
+  azimut_dentro: 10.0    # grados
+  # si en una posición la IK no llega con ese azimut (teclado girado respecto del torso), prueba estos
+  # de más (grados): el lateral de cada dedo se centra igual
+  azimut_alternativas: [3.0, -3.0, 6.0, -6.0]
+  toque: 0.030           # la yema toca la blanca a esta distancia del canto delantero
+  toque_negra: 0.025     # en las negras: la yema apoya a esta distancia del canto de la negra (la mano se
+                         # adelanta (largo_blanca - largo_negra) + toque_negra - toque = 5 cm)
+  flotar: 0.006          # yema (dedo abierto) por encima de la tecla en reposo
+  # registros Inspire (1000 abierto, 0 cerrado). Dedo: [meñique, anular, medio, índice]
+  abierto: 1000
+  # consigna de pulsar: más allá del fondo de la tecla; la fuerza la limita FORCE_SET
+  pulsar_extra: 0.012    # m por debajo del fondo de la tecla (0.008: el meñique derecho en Do5 se quedaba en 6-8 mm de 10, y con
+                         # la altura del teclado de la cámara (+1.2 mm) rozaba el umbral: notas tarde)
+  force_set: 400         # gf por dedo (<= 800); la tecla pide ~100 gf al fondo
+  velocidad: 700         # SPEED_SET de los dedos (70%: a 1000 el dedo caía de golpe; a 500 no caben los cambios de posición)
+  pulgar: [0, 1000]     # [flexión, rotación] fijos: pulgar doblado y sin oponer; así nada cuelga bajo las yemas (medir_dedos)
+  # dedos de cada mano en orden de grave a agudo (índices de registro 0..3)
+  dedos:
+    izq: [0, 1, 2, 3]    # meñique (más a la izquierda), anular, medio, índice
+    der: [3, 2, 1, 0]    # índice (más a la izquierda), medio, anular, meñique
+
+# ---------------------------------------------------------------- tiempos
+tiempos:
+  # adelanto de la orden de pulsar sobre el instante de la nota: latencia (RH56DFX: 66 ms de
+  # orden a sensor, Tan et al. 2026) + bajar ~15 mm (~100 registros: 60 ms a SPEED 1000 en el
+  # sim; 0.18-0.30 s para 500 registros en la mano real)
+  anticipo_pulsar: 0.105   # con velocidad 700
+  anticipo_soltar: 0.065
+  articulacion: 0.85     # fracción de la duración escrita que se mantiene la tecla (legato < 1)
+  nota_min: 0.12         # s mínimos de tecla abajo
+  t_repetir: 0.18        # s entre soltar y volver a pulsar la MISMA tecla (Cascabel: 0.06 se comía la repetida)
+  # cambio de posición de la mano (lateral): mínima sacudida con este pico de velocidad
+  v_lateral: 0.25        # m/s de pico en la muñeca
+  t_cambio_min: 0.25     # s
+  asentar: 0.10          # s entre el final del cambio y la orden de pulsar (si cabe; si no, 0.02)
+  elevar_cambio: 0.012   # m: la mano sube en el cambio (los dedos no rozan otras teclas)
+  recorte_max: 0.5       # se puede acortar la nota anterior hasta esta fracción para cambiar
+  preparacion: 3.0       # s para ir de reposo a la primera posición
+  altura_paso: 0.15      # m: del reposo se va (y se vuelve) por encima de la primera posición a esta altura,
+                         # y luego a 5 cm: directo, las yemas rozaban el canto del teclado (11 mm; herramientas/choques.py)
+  cuenta: 1.0            # s quieto en la primera posición antes de empezar
+
+# ---------------------------------------------------------------- brazo (rt/arm_sdk)
+brazo:
+  hz: 200.0
+  kp: 120.0              # <= 150 (como en manipulación)
+  kd: 10.0              # ×4 del de manipulación: con la RH56 (0.84 kg) el brazo rebotaba en los cambios de posición (como en la tesis: kd×4)
+  kp_cintura: 200.0
+  kd_cintura: 5.0
+  rampa_entrada: 3.0     # s (sim); en el robot, 12 s como en manipulación
+  tope_seguir: 0.035
+  rampa_salida: 5.0
+  duracion_min: 2.0
+  v_max: 1.0             # rad/s en los movimientos de colocación (no en la pieza)
+  margen_limites: 0.03
+  reserva_hombro: 0.02   # rad más de margen en las 3 juntas del hombro (sitio para compensar la gravedad)
+  v_pieza_max: 2.5       # rad/s: comprobación del plan de la pieza
+  compensar_gravedad: true
+
+# reposo: muñecas delante del pecho, palma abajo, dedos por delante del teclado
+reposo:
+  izq: [0.10, 0.20, 0.13]
+  der: [0.10, -0.20, 0.13]
+
+# ---------------------------------------------------------------- cuerpo (rt/lowcmd, modo debug)
+# pianista/cuerpo_sentado.py + pianista/postura.py. La FSM de Unitree no tiene "sentado": en modo
+# debug (L2+R2) el cuerpo entero lo mandamos nosotros por rt/lowcmd y rt/arm_sdk se mezcla aquí.
+# modo: debug -> este bloque (con la IMU); interno -> el PD del control interno del simulador (antes).
+cuerpo:
+  modo: debug
+  hz: 500.0
+  mode_machine: 6        # solo sim; en el robot se usa el del rt/lowstate (el H1-2 del laboratorio da 6)
+  # piernas [cadera guiñada, cabeceo, alabeo, rodilla, tobillo cabeceo, alabeo] x2 (las de deploy_real
+  # de Unitree, como manipulacion/config/cuerpo.yaml) y cintura
+  kp_piernas: [200, 200, 200, 300, 40, 40, 200, 200, 200, 300, 40, 40]
+  kd_piernas: [5, 5, 5, 8, 2, 2, 5, 5, 5, 8, 2, 2]
+  kp_cintura: 200.0
+  kd_cintura: 5.0
+  # brazos mientras no manda rt/arm_sdk (en el reposo de sim/escenas/piano.json)
+  kp_brazos: [100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100]
+  kd_brazos: [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]
+  t_postura: 2.0         # s de lo medido a la postura sentado
+  # POSTURA con la IMU (cabeceo del torso, por las dos hip_pitch): tau = tau_g + K e + D w, consigna
+  # de la cadera + integral(Ki e). El alabeo no se puede corregir sentado (ver postura.py): se vigila.
+  compensar_gravedad: true
+  cabeceo_ref_deg: 0.0   # torso derecho
+  # barrido en el sim (2026-11-16, los dos brazos al frente en 1 s): Ki 2 / D 15 oscilaba a 1.4 Hz
+  # (+-3 grados); K 500 / D 50 / Ki 0.5: media +0.02, pico -1.9 al levantar, sin oscilación
+  # (K 800: pico -1.5; se deja margen para el retardo y la blandura del robot real)
+  imu_kp: 500.0          # N m/rad por cadera
+  imu_kd: 50.0           # N m s/rad por cadera
+  imu_ki: 0.5            # rad/s por rad: la consigna de la cadera corre hasta poner el torso derecho
+  imu_integral_max_deg: 8.0
+  par_cadera_max: 120.0  # N m (hip_pitch del H1-2: 200)
+  rampa_imu: 1.0         # s
+  inclinacion_corte_deg: 15.0
+  t_sin_estado: 0.1
+  t_amortiguar: 1.0
+  # brazos: el robot arranca con ellos COLGANDO (amortiguados; sentado quedan con el codo doblado
+  # sobre los muslos) y suben al reposo solo al final (subir_brazos), por estos puntos (izquierdo;
+  # el derecho en espejo), t_tramo_brazos s cada tramo: 1) desde lo medido, alabeo del hombro hacia
+  # fuera (abrir_hombro), 2) muñeca subida al lado del cuerpo (0.02, 0.32, 0.00), 3) palma abajo a la
+  # altura del pecho (0.02, 0.30, 0.13), 4) el reposo. Comprobado con el modelo (2026-11-16): >= 5 cm
+  # de holgura con piernas, banco y teclado desde el tramo 2 (en el 1 la mano se despega del muslo);
+  # la recta directa metía el pulgar 2.8 cm en la cadera.
+  abrir_hombro: 0.45
+  brazos_subida:
+    - [0.471, 0.160, 0.150, 0.223, -0.060, -0.067, 0.010]
+    - [0.664, 0.362, -0.073, -0.464, 1.257, 0.055, 0.229]
+  t_tramo_brazos: 2.0
+
+# ---------------------------------------------------------------- arranque con el arnés
+# pianista/arranque.py. Secuencia (la de la prueba con el robot sentado en el banco y la grúa):
+#   1. sentado, modo debug, motores amortiguados, brazos colgando, arnés enganchado al cuello;
+#   2. ENDEREZAR: la grúa recoge cable hasta que la IMU da el torso derecho (|cabeceo| < tol);
+#   3. CONTROL: cuerpo_sentado arranca (postura sentado + lazo de la IMU) con el arnés aún tenso;
+#   4. AFLOJAR: la grúa baja hasta dejar el cable flojo (sin carga): el cuerpo se sostiene solo;
+#   5. BRAZOS: del colgando al reposo; luego tocar.py los lleva a la posición de tocar.
+# En el robot cada paso de la grúa lo hace el operador (el programa enseña el cabeceo y espera Enter).
+arranque:
+  holgura_inicial: 0.02      # sim: cable flojo al enganchar (amortiguado, el torso cae hasta tensarlo)
+  brazos_colgando: [-0.04, 0.09, 0.10, 1.08, -0.06, 0.02, 0.01]   # sim: como quedan amortiguados sentado
+  enderezar_tol_deg: 1.0
+  enderezar_vel: 0.01        # m/s de cable recogido (sim)
+  enderezar_max: 0.10        # m de cable recogido como mucho (sim)
+  holgura_final: 0.05        # m de cable flojo al terminar
+  bajada_vel: 0.02           # m/s (sim)
+  carga_floja: 0.01          # fracción del peso en el cable para darlo por flojo
+  carga_cierre: 0.15         # al terminar: la grúa recoge cable hasta que lleve esta fracción del peso (sim)
+
+# ---------------------------------------------------------------- secuencia 2: teclado con la D435
+# pianista/vision.py + pianista/orientar.py. Barrido del plan (2026-11-16): con el teclado movido,
+# Noche de paz solo se puede tocar de -2 a -1 cm de lateral (distancia +-4 cm y altura +-3 cm sí;
+# guiñada -2 no): la cintura gira hasta que la línea media apunte al teclado.
+orientar:
+  fotogramas: 5            # mediana por píxel de la profundidad
+  tol_lateral: 0.002       # m de error lateral en el punto de referencia para dejar de corregir
+  giro_max_deg: 12.0       # cintura
+  busqueda_deg: [0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.0, -2.0, 3.0, -3.0]   # si el giro justo no deja tocar
+
+# ---------------------------------------------------------------- secuencia 3: medir la mano
+# pianista/medir_mano.py: lateral con la D435 (dedos sobre el teclado) y altura por toque (táctil de
+# la yema de la RH56DFTP: sube a ~35 con la tecla quieta; la tecla se mueve a ~190, sim 2026-11-16)
+medir_mano:
+  fotogramas: 5
+  ancho_dedo: 0.017        # m (yemas de la RH56: 17-19 mm)
+  busqueda: 0.025          # m: +- error lateral que se busca
+  alto_min: 0.0035         # m sobre las blancas: lo que es dedo
+  alto_max: 0.040
+  velocidad_toque: 40      # SPEED_SET al bajar el dedo de prueba
+  umbral_tactil: 25        # cuentas sobre el reposo
