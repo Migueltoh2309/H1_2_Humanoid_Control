@@ -111,7 +111,7 @@ class LocalizadorTeclado:
         self.negras = [(tk.y(m), m) for m in tk.midis if es_negra(m)]
         self.y_extremos = (tk.y(tk.midi_max) - 0.5 * tk.paso_blanca, tk.y(tk.midi_min) + 0.5 * tk.paso_blanca)
 
-    def __call__(self, fotogramas, cerca=None, ventana=0.015, excluir=()):
+    def __call__(self, fotogramas, cerca=None, ventana=0.015, excluir=(), extremos=False):
         """-> dict con Rk, tk (marco nominal -> torso), la pose y medidas de calidad. `cerca`: dónde se
         espera el Do4 (torso; de una localización anterior): el patrón de negras solo se busca a
         +-`ventana` de ahí. `excluir`: tramos (y0, y1) del marco nominal donde están las MANOS: los dedos
@@ -177,9 +177,14 @@ class LocalizadorTeclado:
         # (las mejillas del PSR-E323 sobresalen ~12 mm, la altura de una negra) se confundía con negras
         Qb = (B - p0) @ R
         delante = Qb[(Qb[:, 0] > 0.003) & (Qb[:, 0] < L - Ln - 0.005), 1]
+        d_extremos = None
         if len(delante) > 100:
             b0, b1 = np.percentile(delante, [0.2, 99.8]) + y_ref
             obs[(eje < b0 - 0.002) | (eje > b1 + 0.002)] = np.nan
+            # `extremos` (ver_piano.py): si se ven LAS DOS puntas (el ancho visto es el de las 36 blancas), su
+            # centro dice la octava; el patrón de negras se repite cada 16.45 cm y a veces ganaba la de al lado
+            if extremos and abs((b1 - b0) - (y_hi - y_lo)) < 0.03:
+                d_extremos = 0.5 * (b0 + b1) - 0.5 * (y_lo + y_hi)
         for y0, y1 in excluir:
             obs[(eje >= y0) & (eje <= y1)] = np.nan
         # modelo: +1 en una negra, -1 en blanco dentro del teclado, nada fuera
@@ -197,6 +202,8 @@ class LocalizadorTeclado:
             k = visto & (mod != 0)
             punt[i] = float(np.sum(o[k] * mod[k])) if k.any() else -np.inf
             if cerca is not None and abs(p0[1] + R[1, 1] * dlt - float(cerca[1])) > ventana:
+                punt[i] = -np.inf
+            if d_extremos is not None and abs(dlt - d_extremos) > 0.04:      # media octava = 8 cm
                 punt[i] = -np.inf
         i0 = int(np.argmax(punt))
         # el segundo mejor pico, lejos del primero (más de media negra)
@@ -216,7 +223,7 @@ class LocalizadorTeclado:
                 "inclinacion_deg": math.degrees(math.acos(min(1.0, float(n[2])))),
                 "x_frente": float(c_est[0]), "y_do4": float(c_est[1]), "z_teclas": float(c_est[2]),
                 "lateral_m": float(dl), "confianza_lateral": float((punt[i0] - segundo) / max(abs(punt[i0]), 1e-9)),
-                "puntos": int(len(P)), "puntos_blancas": int(dentro.sum()), "franjas_canto": int(ok.sum()),
+                "puntos": int(len(P)), "extremos": d_extremos is not None, "puntos_blancas": int(dentro.sum()), "franjas_canto": int(ok.sum()),
                 "residuo_canto_mm": float(1000 * np.std(xs[ok] - a - b * ys[ok]))}
 
 

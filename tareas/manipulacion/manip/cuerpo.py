@@ -211,6 +211,10 @@ def _proceso(nombre, cerrojo_arm, cfg, xml, sim, iface):
             fase, t_fase, q_suj = SUJETANDO, t0, q.copy()
         elif orden == ORDEN_POSTURA and fase in (ESPERA, SUJETANDO):
             fase, t_fase, q_ini = POSTURA, t0, q.copy()
+            if cfg.get("brazos_quietos", False):
+                # solo control de postura (de_pie.py del piano): los brazos se sostienen donde estaban
+                # al empezar la postura, sin subida ni pose de reposo (y arm_sdk se puede mezclar)
+                brazos_reposo = q_ini[13:].copy()
             arriba = np.max(np.abs(q_ini[13:] - brazos_reposo)) < 0.3      # ya están en reposo
             ruta_b = [q_ini[13:].copy()] + ([] if arriba else pasos_brazos) + [brazos_reposo.copy()]
             t_b = (len(ruta_b) - 1) * (1.5 if arriba else t_tramo_b)

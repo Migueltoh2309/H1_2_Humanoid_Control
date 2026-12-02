@@ -68,6 +68,10 @@ class Equilibrio:
         self.integral = np.zeros(2)            # pitch, roll
         self.fc_derivada = float(cfg.get("fc_derivada_hz", 15.0))
         self.par_max = float(cfg.get("par_imu_max", 40.0))
+        # alabeo: sin integral y con su propio tope si se pide (un desvío de la IMU de ~1 grado llevaba la
+        # integral del alabeo a su tope y doblaba los tobillos de lado; robot real, piano de_pie 2026-12-01)
+        self.integral_alabeo = bool(cfg.get("imu_integral_alabeo", True))
+        self.par_max_alabeo = float(cfg.get("par_imu_max_alabeo", self.par_max))
         self._e_ant = None
         self.de = np.zeros(2)
         self.par_imu = np.zeros(2)
@@ -221,9 +225,12 @@ class Equilibrio:
             self.error_incl = e
             if soporte > 0.9:
                 self.integral = np.clip(self.integral + e * dt / self.t_int, -self.lim_imu, self.lim_imu)
+                if not self.integral_alabeo:
+                    self.integral[1] = 0.0
             par = self.k_imu * (e + self.integral) + self.kd_imu * self.de
             par[1] *= self.f_alabeo
-            par = np.clip(par, -self.par_max, self.par_max) * min(max(soporte, 0.0), 1.0)
+            par = np.clip(par, [-self.par_max, -self.par_max_alabeo], [self.par_max, self.par_max_alabeo]) \
+                * min(max(soporte, 0.0), 1.0)
             tau = tau * min(max(soporte, 0.0), 1.0)
             self.par_imu = par
             for j in TOBILLO_PITCH:

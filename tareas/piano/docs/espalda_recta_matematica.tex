@@ -19,10 +19,10 @@
 \newtcolorbox{ojo}{colback=orange!6,colframe=orange!60!black,fonttitle=\bfseries,title={Ojo}}
 \newcommand{\sat}{\operatorname{sat}}
 
-\title{Control de postura del H1-2 sentado: espalda recta\\[2pt]
+\title{Control de postura del H1-2: sentado y de pie\\[2pt]
 \large Qué hace, cómo se calcula, cómo se usa en el robot real}
-\author{Código: \texttt{tareas/piano/espalda\_recta.py}\\
-\texttt{pianista/postura.py} (la ley) y \texttt{pianista/cuerpo\_sentado.py} (el lazo a 500 Hz)}
+\author{\small Sentado: \texttt{espalda\_recta.py}, \texttt{pianista/postura.py}, \texttt{pianista/cuerpo\_sentado.py}\\
+\small De pie: \texttt{de\_pie.py}, \texttt{manipulacion/manip/equilibrio.py}, \texttt{manip/cuerpo.py}}
 \date{1 de diciembre de 2026}
 
 \begin{document}
@@ -31,11 +31,15 @@
 \begin{caja}{Resultado}
 \textbf{1 de diciembre de 2026:} primera prueba en el H1-2 real, sentado, con media ganancia. El control sostuvo
 el torso derecho por \texttt{rt/lowcmd}.\par
-\textbf{Simulador:} 4 sillas distintas (bancos de 31 a 45\,cm). En todas, cabeceo máximo de $0.26^\circ$ sentado y sin arnés.
+\textbf{Simulador:} 4 sillas distintas (bancos de 31 a 45\,cm). En todas, cabeceo máximo de $0.26^\circ$ sentado y sin arnés.\par
+\textbf{De pie} (plan B si no hay silla, parte~II): en el sim queda de pie con la inclinación del centro de masas
+en $\le0.08^\circ$. Todavía sin probar en el robot real.
 \end{caja}
 
 \tableofcontents
 \newpage
+
+\part{Sentado: espalda recta}
 
 %=====================================================================================
 \section{El problema, en palabras}
@@ -368,4 +372,195 @@ $g$ & 0.5 / 1 & \texttt{--ganancia} & escala $K,D,k_p,k_d$\\
 \bottomrule
 \end{tabular}
 \end{center}
+%#####################################################################################
+\newpage
+\part{De pie: plan B si no hay silla}
+
+%=====================================================================================
+\section{El problema, de pie}
+Sin silla, el robot tiene que sostenerse entero sobre los pies, \textbf{sin dar pasos}. Ahora el péndulo invertido es
+\textbf{todo el robot} (67.4\,kg) girando sobre los \textbf{tobillos}, con el centro de masas a 0.89\,m por encima de
+su eje. Sentado, el péndulo era el cuerpo de arriba girando sobre las caderas.
+
+\begin{idea}
+Es lo que hace una persona de pie cuando se balancea un poco: corrige con los \textbf{tobillos}
+(\emph{estrategia de tobillo}). Las piernas se quedan en una postura de pie con las rodillas algo dobladas. El peso
+se reparte entre los dos pies con el modelo, y la IMU dice cuánto se inclina el cuerpo sobre los pies.
+\end{idea}
+
+Se usa el control de cuerpo de manipulación (\texttt{manip/cuerpo.py} y \texttt{manip/equilibrio.py}), con su
+configuración en \texttt{tareas/manipulacion/config/cuerpo.yaml}. Publica \texttt{rt/lowcmd} a 500\,Hz en un proceso
+aparte, igual que el control sentado.
+
+\begin{center}\small
+\begin{tabular}{@{}p{3.6cm}p{5.2cm}p{5.6cm}@{}}
+\toprule
+ & Sentado & De pie\\
+\midrule
+Péndulo & cuerpo de arriba (48 kg) sobre las caderas & robot entero (67 kg) sobre los tobillos\\
+Altura del CdM sobre el eje & 0.33 m & 0.89 m\\
+Actuadores del equilibrio & 2 caderas (\texttt{hip\_pitch}) & 2 tobillos (cabeceo y alabeo)\\
+Qué mide el error & cabeceo del torso (IMU) & inclinación del CdM sobre los pies (modelo + IMU)\\
+Gravedad & la del cuerpo de arriba, en las caderas & la del cuerpo entero, repartida entre los pies\\
+Arnés & enderezar, activar, aflojar & colgado, postura, bajar la grúa\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+%=====================================================================================
+\section{Las ecuaciones de pie}
+\subsection{Postura de pie}
+\begin{equation}
+q^{nom}_{\text{cadera}} = -0.20,\quad q^{nom}_{\text{rodilla}} = 0.46\ (26^\circ),\quad q^{nom}_{\text{tobillo}} = -0.26\ \text{rad},\qquad
+q_{\text{cadera}}+q_{\text{rodilla}}+q_{\text{tobillo}}=0 .
+\end{equation}
+Como la suma es cero, el torso queda vertical sobre los pies planos. Las rodillas dobladas bajan el cuerpo y dan
+margen para absorber.
+
+\subsection{Inclinación del centro de masas sobre los pies}
+El modelo se pone en la postura medida: encoders, y la pelvis orientada con la IMU del torso y la cintura,
+$R_{pelvis} = R_{torso}^{IMU}\,(R_{torso}^{pelvis})^{\top}$. Con $\bm c$ el punto medio de las dos suelas y
+$\bm v = \bm p_{CM}-\bm c$ expresado en la guiñada de la pelvis:
+\begin{equation}
+\lambda = \Big(\operatorname{atan2}(v_x, v_z),\ -\operatorname{atan2}(v_y, v_z)\Big)\qquad (\text{cabeceo},\ \text{alabeo}).
+\end{equation}
+El error es la inclinación medida menos la que daría la postura nominal con el cuerpo derecho:
+\begin{equation}
+\bm e = \lambda_{med} - \lambda_{nom}.
+\end{equation}
+
+\subsection{Compensación de gravedad del cuerpo entero}
+Con la base flotante, la gravedad en coordenadas generalizadas es $\bm g(\bm q)$ (\texttt{mj\_rne} con $\dot{\bm q}=0$).
+Los dos pies la sostienen con una llave cada uno, $\bm w_i=(\bm f_i,\bm m_i)$ en el centro de su suela. Las 6
+componentes de la base tienen que equilibrarse:
+\begin{equation}
+\underbrace{\begin{bmatrix} J_{1,base}^\top & J_{2,base}^\top\end{bmatrix}}_{A\ (6\times12)}
+\begin{pmatrix}\bm w_1\\ \bm w_2\end{pmatrix} = \bm g_{base}
+\quad\Rightarrow\quad \bm w = A^{+}\bm g_{base}\ \ (\text{mínima norma}).
+\end{equation}
+El par que cada articulación tiene que dar por delante es
+\begin{equation}
+\bm\tau_g = \bm g(\bm q) - J_1^\top\bm w_1 - J_2^\top\bm w_2 .
+\end{equation}
+Se calcula en la postura \emph{deseada} de piernas y cintura, con los brazos medidos. Así cubre la carga estática de
+los brazos sin anular la rigidez de la postura.
+
+\paragraph{Centro de presiones.} Con la llave en el marco del pie:
+\begin{equation}
+\text{cop}_x = -\frac{m_y}{f_z},\qquad \text{cop}_y = \frac{m_x}{f_z},\qquad
+\text{cop} = \max\!\Big(\frac{|\text{cop}_x|}{0.13},\ \frac{|\text{cop}_y|}{0.043}\Big).
+\end{equation}
+Aquí 0.13\,m y 0.043\,m son el semilargo y el semiancho de la suela. Con cop $=1$ el centro de presiones está en el
+borde del pie y el robot se va a caer; el control lo vigila.
+
+\subsection{Estrategia de tobillo}
+\begin{caja}{Par extra en los tobillos, cada 2 ms}
+\vspace{-8pt}
+\begin{align}
+\dot{\bm e}_f &\leftarrow \dot{\bm e}_f + \alpha\,(\dot{\bm e} - \dot{\bm e}_f),\qquad \alpha=\min(1,\ 2\pi f_c\,\Delta t),\ f_c=15\ \text{Hz} && \text{derivada filtrada}\\
+\bm I &\leftarrow \sat_{\pm5^\circ}\big(\bm I + \bm e\,\Delta t / T_I\big),\qquad T_I=2\ \text{s} && \text{integral lenta (de pie)}\\
+\bm p &= K\,(\bm e + \bm I) + D\,\dot{\bm e}_f,\qquad p_{alabeo}\leftarrow 0.5\,p_{alabeo}\\
+\tau^{ff}_{\text{tobillo}} &= s\,\tau_{g,\text{tobillo}} + s\cdot\sat_{\pm60\ \text{N·m}}(\bm p)
+\end{align}
+Valores: $K=800$\,N·m/rad y $D=100$\,N·m·s/rad, por tobillo. El resto de articulaciones lleva $\tau^{ff}=s\,\tau_g$.
+\end{caja}
+\begin{itemize}
+  \item \textbf{Alabeo al 50\,\%:} de lado lo sostiene sobre todo la separación de los pies.
+  \item \textbf{Tope de 60\,N·m:} es el par máximo del cabeceo del tobillo.
+  \item \textbf{Integral:} corre solo cuando está bien apoyado ($s>0.9$).
+\end{itemize}
+
+\subsection{Detectar el apoyo sin sensor en los pies}
+El H1-2 no mide fuerza en los pies, así que el contacto se detecta por el par medido en las rodillas
+(\texttt{tau\_est} de \texttt{rt/lowstate}), comparado con el que hacen de pie según el modelo
+($\bar\tau_{rod}^{pie}\approx-20.7$\,N·m):
+\begin{equation}
+\rho = \frac{\tfrac12(\tau_{rod,izq}+\tau_{rod,der})}{\bar\tau_{rod}^{pie}} .
+\end{equation}
+\begin{itemize}
+  \item \textbf{Bajando la grúa:} si $\rho>0.3$ durante 0.2\,s hay contacto. El soporte sube en rampa,
+  $s\leftarrow\min(1,\ s+\Delta t/1.5\,\text{s})$, y la fase pasa a APOYANDO y luego a DE\_PIE.
+  \item \textbf{Subiendo la grúa:} si $\rho<0.15$ durante 0.5\,s, $s$ baja en rampa hasta 0 y el robot vuelve a
+  COLGADO (PD puro).
+\end{itemize}
+
+\subsection{Lo que se manda a cada motor}
+\begin{equation}
+\tau_j = k_{p,j}\big(q_j^{nom}-q_j\big) - k_{d,j}\,\dot q_j + \tau_j^{ff},\qquad
+k_p=[200,200,200,300,40,40],\ k_d=[5,5,5,8,2,2]\ \text{por pierna}.
+\end{equation}
+Son las ganancias de \texttt{deploy\_real} de Unitree, con más amortiguamiento en cadera y rodilla.
+
+%=====================================================================================
+\section{¿Por qué es estable de pie?}
+Se linealiza el péndulo del robot entero sobre los tobillos. Del modelo: $m=67.4$\,kg, $h=0.89$\,m,
+$mgh=587$\,N·m/rad y $J=72.2$\,kg·m$^2$ alrededor del eje de los tobillos. La gravedad se compensa en la postura
+\emph{nominal}, así que no anula el término que lo voltea cuando se inclina:
+\begin{equation}
+J\ddot\lambda = mgh\,\lambda - 2\Big[(K+k_{p,a})\lambda + (D+k_{d,a})\dot\lambda + \tfrac{K}{T_I}\!\int\!\lambda\Big].
+\end{equation}
+\begin{center}
+\begin{tabular}{@{}lc@{}}
+\toprule
+Rigidez neta $k = 2(K+k_{p,a}) - mgh$ & $2(800+40)-587 = 1093$ N·m/rad $>0$\\
+Amortiguamiento $c = 2(D+k_{d,a})$ & 204 N·m·s/rad\\
+Frecuencia natural $\omega_n=\sqrt{k/J}$ & 3.9 rad/s (0.62 Hz)\\
+Amortiguamiento relativo $\zeta = c/(2\sqrt{kJ})$ & 0.36\\
+Integral $k_I = 2K/T_I$ & 800 N·m/(rad·s)\\
+Routh: $c\,k > J\,k_I$ & $222\,972 > 57\,760$\\
+\bottomrule
+\end{tabular}
+\end{center}
+Cómo leer la tabla:
+\begin{itemize}
+  \item Sin la IMU ($K=0$), la rigidez de los tobillos sola ($2\cdot40=80$) no aguanta la gravedad (587): el robot
+  se caería. Por eso hace falta la estrategia de tobillo.
+  \item Con la IMU sobra con margen, y la integral también es estable.
+  \item El modelo de un solo péndulo no ve el \textbf{modo cadera-rodilla}: el cuerpo se dobla por la cadera y la
+  rodilla. En el sim de manipulación ese modo crecía con $K\le600$, con la gravedad calculada en la postura medida, o
+  con las ganancias de las piernas reducidas. Por eso, \textbf{de pie se usa siempre la ganancia 1}.
+\end{itemize}
+
+%=====================================================================================
+\section{Las fases de pie (\texttt{de\_pie.py})}
+\begin{center}\small
+\begin{tabular}{@{}p{2.4cm}p{5.6cm}p{6.3cm}@{}}
+\toprule
+Fase & Qué hace el operador & Qué hace el programa\\
+\midrule
+0 · Leer & Robot \textbf{colgado} del arnés, con los pies unos cm sobre el suelo, en debug & Solo lee: \texttt{CheckMode ''}, nadie más en \texttt{rt/lowcmd}, motores, temperatura.\\
+1 · Postura & Enter y escribir \texttt{DEPIE} & Colgado, las piernas van a la postura de pie en 3\,s (mínimo tirón). Para si vibran ($\dot q_{rms}>0.3$).\\
+2 · Bajar grúa & Baja la grúa a $\sim$1\,cm/s hasta dejar el cable flojo, sin soltarlo & Contacto, APOYANDO y DE\_PIE. A los 2\,s estable, suben los brazos por el lado.\\
+3 · Mantener & Empujón suave opcional; Enter para terminar & BIEN si siempre DE\_PIE, inclinación $<3^\circ$ y cop $<0.8$.\\
+Cierre & Sube la grúa hasta que cuelgue & Vuelve a COLGADO y amortigua.\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{\texttt{--ganancia} de pie.} El factor escala la rigidez de piernas y cintura \emph{todo el tiempo}. Con
+$g<1$ el programa solo prueba la postura colgado (fase 1) y termina. Para ponerlo de pie, se corre con $g=1$.
+
+\paragraph{Vigilancia de los motores.} Es nueva en \texttt{de\_pie.py}. Si algún motor pasa de $70^\circ$C, o si
+$|\tau_j| > 0.6\,\tau_j^{max}$ durante más de 1\,s, el programa amortigua.
+
+\paragraph{Comandos.}
+\begin{verbatim}
+cd ~/MiTo_pruebas/pianista/tareas/piano
+./scripts/de_pie.sh robot --iface eth0 --ganancia 0.5   # solo colgado
+./scripts/de_pie.sh robot --iface eth0                  # de pie
+\end{verbatim}
+
+%=====================================================================================
+\section{Resultados de pie (simulador)}
+\begin{itemize}
+  \item \textbf{Colgado en postura:} error de las piernas $0.7^\circ$ con $g=1$ y $1.2^\circ$ con $g=0.5$, sin vibrar.
+  \item \textbf{De pie:} DE\_PIE unos 9\,s después de empezar a bajar la grúa.
+  \item \textbf{Mantener (10--15\,s):} inclinación del centro de masas $\le0.08^\circ$, torso entre $-0.3^\circ$ y
+  $+0.2^\circ$, cop $0.02$, siempre DE\_PIE.
+  \item \textbf{Motores:} el que más trabajó fue el cabeceo del tobillo izquierdo, al 34--37\,\% de su par máximo
+  ($\approx$21\,N·m de 60). Muy por debajo del límite.
+  \item \textbf{Robot real:} sin probar. En manipulación solo quedaron registros de las etapas colgado; no de pie.
+\end{itemize}
+
 \end{document}
+

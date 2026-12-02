@@ -456,3 +456,19 @@ Las sillas se generan con `sim/construir_escena.py --silla CADERA RODILLA PIES_A
 - Antes, `CheckMode` tiene que dar `''`. Ese día L2+R2 lo dejó en `'ai'`, y se liberó con `ReleaseMode()`.
 
 Cada corrida guarda `log.txt` y `resumen.json`. La matemática y el procedimiento están en `docs/espalda_recta_matematica.pdf`.
+
+## De pie: solo control de postura, con las manos RH56DFTP (2026-12-01)
+
+`./scripts/de_pie.sh robot|sim` (`de_pie.py`) es el plan B sin silla: el robot de pie mantiene el cuerpo
+derecho, como la espalda recta pero parado. Usa el control de pie de manipulación (`manip/cuerpo.py` +
+`manip/equilibrio.py`), con dos cambios:
+
+- **Modelo con las manos del pianista.** `sim/escenas/de_pie.xml` (`sim/construir_escena.py --de-pie`) es el
+  robot en el suelo con las RH56DFTP. Es 1.58 kg más pesado que el de manipulación, con las manos viejas. Se usa
+  en el simulador y para la compensación de gravedad, también en el robot real. Allí no está el `mjcf/` de
+  `h1_2_sim2real`; `instalar_en_robot.sh` genera la escena antes de copiar.
+- **Brazos quietos** (`brazos_quietos` en la config de `cuerpo.py`; en manipulación sigue desactivado). Los
+  brazos se sostienen donde estaban al empezar la fase 1, sin subir a la pose de reposo de manipulación.
+
+Sim (30 s de pie): inclinación del CdM máx. 0.12°, torso entre -0.5° y +0.2°, cop 0.09, el tobillo
+izquierdo (motor 4) al 32 % de su par máximo.

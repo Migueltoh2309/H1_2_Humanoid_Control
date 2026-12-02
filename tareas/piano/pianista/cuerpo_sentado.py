@@ -157,7 +157,8 @@ def _proceso(nombre, cerrojo_arm, cfg, sentado, brazos_reposo, xml, masa_torso, 
     t_postura = float(cfg["t_postura"])
     rampa_imu = float(cfg["rampa_imu"])
     espejo = np.array([1, -1, -1, 1, -1, 1, -1], float)
-    pasos_b = [np.concatenate([np.array(p, float), np.array(p, float) * espejo]) for p in cfg.get("brazos_subida", [])]
+    pasos_b = [np.array(p, float) if len(p) == 14 else np.concatenate([np.array(p, float), np.array(p, float) * espejo])
+               for p in cfg.get("brazos_subida", [])]          # 7: el izquierdo y el derecho en espejo; 14: los dos
     abrir = float(cfg.get("abrir_hombro", 0.0))
     t_tramo = float(cfg.get("t_tramo_brazos", 2.0))
     q_brazos = None                                        # consigna de los brazos (None: lo medido al empezar)

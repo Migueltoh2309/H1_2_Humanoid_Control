@@ -369,6 +369,10 @@ def _hijo(modelo, nombres, cuerpos, w, h, cerrojo, conn, hz_camara, camara, viso
                         d.qvel[3:6] = 0.0
                         mujoco.mj_forward(m, d)
                     r = math.degrees(yaw)
+                elif sub == "desplazar_polea":          # (dx, dy) m: la grúa no está justo encima del robot
+                    with sim.cerrojo:
+                        arn.pulley = arn.pulley + np.array([float(args[1]), float(args[2]), 0.0])
+                    r = arn.pulley.tolist()
                 elif sub == "soltar":
                     arn.soltar()
                     r = True

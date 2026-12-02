@@ -47,10 +47,11 @@ CFG_CUERPO = CFG["cuerpo"]                   # ganancias, IMU, cortes (ver la le
 CFG_ARNES = CFG["arranque"]                  # grúa simulada
 
 HZ_LOWSTATE_MIN = 100        # Hz: menos que esto y no seguimos
-TOL_DERECHO_DEG = 1.0        # fase 1: |cabeceo| para dar el torso por derecho con la grúa
-MAX_ANTES_CONTROL_DEG = 3.0  # fase 1: con más inclinación no se activa el control
+TOL_DERECHO_DEG = 4.0        # fases 1-3: |cabeceo| para dar el torso por derecho (robot 2026-12-02: 0.3 y 1 se quedaban cortos; el operador pidió ±4)
+T_DERECHO = 30.0             # s: fases 2-3, lo máximo que espero a que el control lo deje derecho
+MAX_ANTES_CONTROL_DEG = 4.0  # fase 1: con más inclinación no se activa el control
 PIERNA_SENTADO_MIN_DEG = 45  # fase 0: cadera y rodilla dobladas al menos esto (si no, no está sentado)
-CRITERIO_MAX_DEG = 1.0       # fase 4: |cabeceo| máximo para dar la prueba por BIEN
+CRITERIO_MAX_DEG = 4.0       # fase 4: |cabeceo| máximo para dar la prueba por BIEN
 PALABRA = "ESPALDA"          # fase 2: el operador la escribe antes del primer rt/lowcmd
 T_AUTO = 2.0                 # s: en el sim con --auto, lo que tarda el "operador" en dar Enter
 ESPEJO = [1, -1, -1, 1, -1, 1, -1]   # brazo izquierdo -> derecho
@@ -73,6 +74,32 @@ def log(*x):
     if ARCHIVO_LOG is not None:
         ARCHIVO_LOG.write(linea + "\n")
         ARCHIVO_LOG.flush()
+
+
+def log_archivo(*x):
+    """Solo al log.txt (no a la pantalla: ahí está la línea del cabeceo en vivo)."""
+    if ARCHIVO_LOG is not None:
+        ARCHIVO_LOG.write(" ".join([time.strftime("%H:%M:%S")] + [str(v) for v in x]) + "\n")
+        ARCHIVO_LOG.flush()
+
+
+def paso(titulo, tu, robot):
+    """Cabecera de cada fase: qué hace el operador y qué hace el robot."""
+    print()
+    log("=" * 78)
+    log(f" {titulo}")
+    log(f"   TÚ:     {tu}")
+    log(f"   ROBOT:  {robot}")
+    log("=" * 78)
+
+
+def texto_cabeceo(c):
+    """'+0.12 grados  DERECHO' / 'inclinado hacia ATRÁS' (+ = hacia delante)."""
+    if abs(c) < TOL_DERECHO_DEG:
+        donde = "DERECHO"
+    else:
+        donde = "inclinado hacia DELANTE" if c > 0 else "inclinado hacia ATRÁS"
+    return f"cabeceo {c:+6.2f} grados  {donde:24s}"
 
 
 # ---------------------------------------------------------------- lecturas
@@ -127,14 +154,13 @@ def esperar_operador(ctx, texto, t_auto=T_AUTO):
         log(f"{texto}  [auto: sigo en {t_auto:.0f} s]")
         time.sleep(t_auto)
         return
-    log(f"{texto}  -> Enter")
+    log(f"   >>> {texto}: pulsa Enter")
     hecho = threading.Event()
     threading.Thread(target=lambda: (sys.stdin.readline(), hecho.set()), daemon=True).start()
     while not hecho.wait(0.2):
         cuerpo = ctx["cuerpo"]
-        fase = cuerpo.fase() if cuerpo is not None else "amortiguado (debug)"
-        sys.stdout.write(f"\r    cabeceo {cabeceo(ctx['estado']):+6.2f}  alabeo {alabeo(ctx['estado']):+6.2f} grados"
-                         f"   {fase}     ")
+        motores = "motores flojos" if cuerpo is None else "control activo"
+        sys.stdout.write(f"\r       {texto_cabeceo(cabeceo(ctx['estado']))} ({motores})   ")
         sys.stdout.flush()
         if cuerpo is not None and cuerpo.fase() in ("AMORTIGUADO", "PARADO"):
             print()
@@ -191,8 +217,10 @@ def conectar(ctx):
         extra = {}
         if ctx.get("camara"):                # calibrar_manos.py: la D435 simulada y la verdad del teclado
             extra = {"camara": True, "hz_camara": 5.0, "cuerpos_extra": ctx.get("cuerpos_extra", [])}
+        brazos = ctx.get("brazos_ini")       # mano_al_teclado.py: los del robot real (14), si no colgando
+        brazos = np.asarray(brazos, float) if brazos is not None else np.concatenate([colgando, colgando * ESPEJO])
         ctx["robot"] = RobotMujoco(ctx["escena"], **({"camara": False} | extra), log=log, debug=True, visor=ctx["visor"],
-                                   arnes_sentado={"brazos": np.concatenate([colgando, colgando * ESPEJO]),
+                                   arnes_sentado={"brazos": brazos,
                                                   "holgura": CFG_ARNES["holgura_inicial"]})
     else:
         IO.iniciar_dds(False, ctx["iface"])
@@ -238,7 +266,9 @@ def crear_control(ctx):
 # ---------------------------------------------------------------- fases
 def fase0_leer(ctx):
     """Robot encendido, sentado y en debug: comprobar todo SIN publicar."""
-    log("FASE 0 · LEER: robot encendido, sentado, en modo debug (no publico nada)")
+    paso("FASE 0 de 4 · COMPROBAR (no se mueve nada)",
+         "robot encendido, en modo debug, sentado en la silla, arnés enganchado y parada de emergencia a mano",
+         "nada; solo leo los sensores y compruebo que se le puede mandar")
     conectar(ctx)
     est = ctx["estado"]
     n0 = est.n
@@ -266,60 +296,74 @@ def fase0_leer(ctx):
     ctx["resumen"]["fase0"] = {"hz": hz, "lowcmd_ajeno": ajeno, "checkmode": modo, "piernas_deg": pier}
     if problemas:
         raise RuntimeError("FASE 0: " + "; ".join(problemas) + ". No publico nada.")
-    esperar_operador(ctx, "FASE 0 OK. Arnés enganchado, operador en la grúa, parada de emergencia a mano")
+    log("   Todo bien.")
+    esperar_operador(ctx, "Cuando estés en la grúa con la parada de emergencia a mano")
 
 
 def fase1_subir_arnes(ctx):
-    log(f"FASE 1 · SUBE EL ARNÉS despacio hasta que el torso quede derecho (|cabeceo| < {TOL_DERECHO_DEG:.0f} grado)")
+    paso("FASE 1 de 4 · SUBIR EL ARNÉS",
+         f"sube la grúa DESPACIO hasta que el torso quede derecho (abajo debe decir DERECHO: "
+         f"cabeceo entre -{TOL_DERECHO_DEG:.0f} y +{TOL_DERECHO_DEG:.0f})",
+         "nada; los motores siguen flojos")
     if ctx["sim"]:
         if not ctx["auto"]:
-            esperar_operador(ctx, "  (sim) Enter y el operador simulado sube la grúa")
+            esperar_operador(ctx, "(sim) el operador simulado sube la grúa")
         cm = grua_subir_hasta_derecho(ctx)
         log(f"  la grúa recogió {cm:.1f} cm: cabeceo {cabeceo(ctx['estado']):+.2f} grados")
     else:
-        esperar_operador(ctx, "  Cuando el torso esté derecho")
+        esperar_operador(ctx, "Cuando diga DERECHO")
     c = cabeceo(ctx["estado"])
     ctx["resumen"]["fase1_cabeceo"] = c
     if abs(c) > MAX_ANTES_CONTROL_DEG:
-        raise RuntimeError(f"el torso no está derecho ({c:+.1f} grados): endereza con la grúa antes")
+        raise RuntimeError(f"el torso no está derecho ({c:+.1f} grados): vuelve a correrlo y endereza con la grúa en la fase 1")
 
 
 def fase2_activar_control(ctx):
-    from manip import robot_io as IO
-    esperar_operador(ctx, "FASE 2 · ACTIVAR el control de orientación del torso")
-    if not IO.confirmar(PALABRA, ctx["sim"], log=log):
-        raise RuntimeError("cancelado")
+    paso("FASE 2 de 4 · ACTIVAR EL CONTROL",
+         f"deja el arnés como está (tenso) y escribe {PALABRA} + Enter",
+         "toma los motores suavemente y endereza el torso con las caderas; las piernas se quedan donde están")
+    if ctx["sim"] and ctx["auto"]:
+        log(f"   (sim) se da por escrita la palabra {PALABRA}")
+    elif input(f"   >>> Escribe {PALABRA} para activar el control (otra cosa = cancelar): ").strip() != PALABRA:
+        raise RuntimeError("cancelado por el operador")
+    log("   Activando... espera, no toques la grúa")
     ctx["cuerpo"] = cuerpo = crear_control(ctx)
     cuerpo.arrancar()               # de lo medido a la postura (t_postura s) y luego el lazo de la IMU
     if not cuerpo.esperar("SENTADO", float(CFG_CUERPO["t_postura"]) + 10.0):
         raise RuntimeError(f"el control no llegó a SENTADO ({cuerpo.estado()})")
-    derecho = cuerpo.esperar_derecho()
+    derecho = cuerpo.esperar_derecho(tol_deg=TOL_DERECHO_DEG, timeout=T_DERECHO)
     s = cuerpo.estado()
-    log(f"  control activo (rt/lowcmd {CFG_CUERPO['hz']:.0f} Hz): cabeceo {s['cabeceo_deg']:+.2f}, "
-        f"par gravedad {s['tau_gravedad']} N·m, ciclo {s['t_ciclo_ms']} ms -> {'DERECHO' if derecho else 'NO derecho'}")
+    log(f"   Control ACTIVO: {texto_cabeceo(s['cabeceo_deg'])}")
+    log_archivo(f"  rt/lowcmd {CFG_CUERPO['hz']:.0f} Hz, par gravedad {s['tau_gravedad']} N·m, ciclo {s['t_ciclo_ms']} ms, "
+                f"derecho {derecho}")
     if not derecho:
         raise RuntimeError("con el arnés tenso el control no deja el torso derecho")
 
 
 def fase3_aflojar_arnes(ctx):
-    log(f"FASE 3 · QUITA CARGA AL ARNÉS: baja la grúa hasta dejar el cable FLOJO "
-        f"(~{100 * float(CFG_ARNES['holgura_final']):.0f} cm), sin soltarlo")
+    paso("FASE 3 de 4 · AFLOJAR EL ARNÉS",
+         f"baja la grúa DESPACIO hasta que el cable quede flojo (~{100 * float(CFG_ARNES['holgura_final']):.0f} cm), "
+         "SIN soltarlo. Si el torso se va (deja de decir DERECHO): sube la grúa y Ctrl+C",
+         "sostiene el torso solo")
     peor = 0.0
     if ctx["sim"]:
         if not ctx["auto"]:
-            esperar_operador(ctx, "  (sim) Enter y el operador simulado baja la grúa")
+            esperar_operador(ctx, "(sim) el operador simulado baja la grúa")
         holgura, carga, peor = grua_aflojar(ctx)
         log(f"  cable flojo: {100 * holgura:.1f} cm de sobra, carga {100 * carga:.1f} %; cabeceo máx. al aflojar {peor:.2f}")
     else:
-        esperar_operador(ctx, "  Cuando el cable esté flojo")
-    if not ctx["cuerpo"].esperar_derecho():
+        esperar_operador(ctx, "Cuando el cable esté flojo y siga diciendo DERECHO")
+    if not ctx["cuerpo"].esperar_derecho(tol_deg=TOL_DERECHO_DEG, timeout=T_DERECHO):
         raise RuntimeError(f"sin el arnés el torso no queda derecho ({ctx['cuerpo'].estado()})")
+    log(f"   El robot se sostiene solo: {texto_cabeceo(cabeceo(ctx['estado']))}")
     ctx["resumen"]["fase3_cabeceo_max_aflojando"] = peor
 
 
 def fase4_mantener(ctx):
     auto = ctx["sim"] and ctx["auto"]
-    log("FASE 4 · MANTENER la espalda recta " + (f"{ctx['segundos']:.0f} s" if auto else "(Enter para terminar)"))
+    paso("FASE 4 de 4 · ESPALDA RECTA (sentado)",
+         "nada: mira el cabeceo. Cuando quieras terminar, pulsa Enter",
+         "mantiene la espalda recta" + (f" ({ctx['segundos']:.0f} s, sim)" if auto else ""))
     fin = threading.Event()
     if not auto:
         threading.Thread(target=lambda: (sys.stdin.readline(), fin.set()), daemon=True).start()
@@ -330,14 +374,17 @@ def fase4_mantener(ctx):
         if s["fase"] != "SENTADO":
             raise RuntimeError(f"el control cortó: {s}")
         cabeceos.append(s["cabeceo_deg"])
-        if len(cabeceos) % 10 == 0:
-            log(f"  cabeceo {s['cabeceo_deg']:+.2f}  alabeo {s['alabeo_deg']:+.2f}  integral {s['integral_deg']:+.2f}  "
-                f"tau_g {s['tau_gravedad']}  tau_imu {s['tau_imu']:+.1f}")
+        sys.stdout.write(f"\r       {texto_cabeceo(s['cabeceo_deg'])} {time.monotonic() - t0:5.0f} s   (Enter = terminar)   ")
+        sys.stdout.flush()
+        if len(cabeceos) % 50 == 0:   # cada 10 s, al log.txt
+            log_archivo(f"  cabeceo {s['cabeceo_deg']:+.2f}  alabeo {s['alabeo_deg']:+.2f}  integral {s['integral_deg']:+.2f}  "
+                        f"tau_g {s['tau_gravedad']}  tau_imu {s['tau_imu']:+.1f}")
         time.sleep(0.2)
+    print()
     c = np.array(cabeceos)
     bien = len(c) > 0 and np.abs(c).max() < CRITERIO_MAX_DEG
-    log(("  BIEN " if bien else "  MAL  ") + f"cabeceo: medio {c.mean():+.2f}, máx |{np.abs(c).max():.2f}| grados "
-        f"(criterio < {CRITERIO_MAX_DEG:.0f})")
+    log(("   BIEN: " if bien else "   MAL:  ") + f"{len(c) * 0.2:.0f} s sentado, cabeceo medio {c.mean():+.2f}, "
+        f"máx |{np.abs(c).max():.2f}| grados (criterio < {CRITERIO_MAX_DEG:.0f})")
     ctx["resumen"].update(cabeceo_medio=float(c.mean()), cabeceo_max=float(np.abs(c).max()), ok=bool(bien))
     return bien
 
@@ -350,17 +397,19 @@ def cierre(ctx):
         return
     try:
         if cuerpo.fase() == "SENTADO":
-            log("CIERRE · TENSA EL ARNÉS hasta que sostenga el torso; después amortiguo")
+            paso("CIERRE · TERMINAR",
+                 "sube la grúa hasta que el cable quede TENSO y sostenga el torso",
+                 "sigue sosteniendo; después de tu Enter afloja los motores (como en debug)")
             if ctx["sim"]:
                 grua_tensar(ctx)
             else:
                 try:
-                    esperar_operador(ctx, "  Cuando el arnés esté tenso (Ctrl+C: amortiguo ya)")
+                    esperar_operador(ctx, "Cuando el arnés esté tenso (Ctrl+C = aflojo ya)")
                 except KeyboardInterrupt:
                     pass
     finally:
         cuerpo.cerrar()
-        log(f"amortiguado (como en debug); cabeceo {cabeceo(ctx['estado']):+.2f} grados")
+        log(f"   Motores flojos (amortiguados), {texto_cabeceo(cabeceo(ctx['estado'])).strip()}. Fin: el robot queda en el arnés.")
 
 
 # =====================================================================================
@@ -406,6 +455,7 @@ def main():
         print()
         log("Ctrl+C")
     except RuntimeError as e:
+        print()
         log(f"PARO: {e}")
     finally:
         cierre(ctx)

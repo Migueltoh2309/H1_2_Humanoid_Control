@@ -236,7 +236,7 @@ def caja_psr(teclado, tc, tk, xf, zt):
         ET.SubElement(teclado, "geom", {"name": f"soporte_brazo_{i}", "fromto": f([xs - 0.13, yc + sy * w, zr, xs + 0.13, yc + sy * w, zr]), **tubo})
 
 
-def construir(cfg, salida="piano", desplazar=(0.0, 0.0, 0.0, 0.0), errores_mano=None, silla=None):
+def construir(cfg, salida="piano", desplazar=(0.0, 0.0, 0.0, 0.0), errores_mano=None, silla=None, braceras=None):
     """`silla` = (cadera, rodilla, pies_arriba): OTRA silla. Piernas en esa postura con la planta
     paralela al suelo (tobillo = -(cadera + rodilla)), los pies `pies_arriba` m por encima del suelo
     (0: apoyados) y el banco a la altura de la cara de abajo de los muslos."""
@@ -276,6 +276,16 @@ def construir(cfg, salida="piano", desplazar=(0.0, 0.0, 0.0, 0.0), errores_mano=
             caja(banco, f"banco_pata_{sx}_{sy}", [sx * (0.5 * (x1 - x0) - 0.03), sy * (0.5 * b["ancho"] - 0.03),
                                                   0.5 * (alto - 0.04)],
                  [0.02, 0.02, 0.5 * (alto - 0.04)], "0.35 0.22 0.12 1", contype=0, conaffinity=0)
+
+    # ---- braceras de la silla real (marco del torso: origen en la pelvis): (z de apoyo, y del centro, x0, x1, ancho)
+    if braceras is not None:
+        zb, yb, bx0, bx1, ancho = (float(v) for v in braceras)
+        for lado, sy in (("izq", 1), ("der", -1)):
+            br = ET.SubElement(mundo, "body", {"name": f"bracera_{lado}", "pos": f([0.5 * (bx0 + bx1), sy * yb, zp + zb - 0.015])})
+            caja(br, f"bracera_{lado}", [0, 0, 0], [0.5 * (bx1 - bx0), 0.5 * ancho, 0.015], "0.25 0.25 0.28 1",
+                 friction="1.0 0.005 0.0001")
+            caja(br, f"bracera_{lado}_poste", [0, 0, -0.5 * (zp + zb - 0.03)], [0.015, 0.015, 0.5 * (zp + zb - 0.03)],
+                 "0.2 0.2 0.2 1", contype=0, conaffinity=0)
 
     # ---- teclado (en el mundo: marco del torso + pelvis nominal)
     zt = tc["z_teclas"] + zp
@@ -356,14 +366,57 @@ def construir(cfg, salida="piano", desplazar=(0.0, 0.0, 0.0, 0.0), errores_mano=
             "brazos_reposo": {l_: qb[l_].tolist() for l_ in C.LADOS},
             # SOLO para medir el error de la localización (el programa no lo usa)
             "verdad_teclado": {"dx": dx, "dy": dy, "dz": dz, "guinada_deg": gui},
+            "braceras": None if braceras is None else [float(v) for v in braceras],
             "verdad_camara_desvio": desvio, "verdad_error_mano": errores_mano or {}}
     with open(os.path.join(SALIDA, salida + ".json"), "w") as fh:
         json.dump(info, fh, indent=1)
     return xml, info
 
 
+def construir_de_pie(salida="de_pie"):
+    """El robot DE PIE en el suelo (sin banco ni teclado) con las MISMAS manos que el pianista
+    (RH56DFTP, MANOS.injertar): la escena de de_pie.py, para el simulador y para el modelo de la
+    compensación de gravedad (también en el robot real: ahí no está el mjcf de h1_2_sim2real).
+    El keyframe `de_pie` es el de la escena del suelo, pasado junta a junta por nombre (las manos
+    nuevas tienen otras juntas: quedan abiertas, q = 0)."""
+    m0 = mujoco.MjModel.from_xml_path(ESCENA_ROBOT)
+    k0 = mujoco.mj_name2id(m0, mujoco.mjtObj.mjOBJ_KEY, "de_pie")
+    q0 = m0.key_qpos[k0].copy()
+    arbol = ET.parse(ESCENA_ROBOT)
+    raiz = arbol.getroot()
+    raiz.set("model", "h1_2_de_pie_rh56")
+    raiz.find("compiler").set("meshdir", os.path.relpath(MALLAS, SALIDA) + "/")
+    for k in raiz.findall("keyframe"):
+        raiz.remove(k)
+    MANOS.injertar(raiz)
+    os.makedirs(SALIDA, exist_ok=True)
+    xml = os.path.join(SALIDA, salida + ".xml")
+    arbol.write(xml, encoding="utf-8", xml_declaration=True)
+    m = mujoco.MjModel.from_xml_path(xml)
+    q = m.qpos0.copy()
+    for j in range(m.njnt):
+        nombre = m.joint(j).name
+        if m.jnt_type[j] == mujoco.mjtJoint.mjJNT_FREE:
+            q[m.jnt_qposadr[j]:m.jnt_qposadr[j] + 7] = q0[:7]
+        elif mujoco.mj_name2id(m0, mujoco.mjtObj.mjOBJ_JOINT, nombre) >= 0:
+            q[m.jnt_qposadr[j]] = q0[m0.jnt_qposadr[m0.joint(nombre).id]]
+    kf = ET.SubElement(raiz, "keyframe")
+    ET.SubElement(kf, "key", {"name": "de_pie", "qpos": f(q), "ctrl": f(np.zeros(m.nu))})
+    arbol.write(xml, encoding="utf-8", xml_declaration=True)
+    with open(xml) as fh:
+        texto = fh.read()
+    with open(xml, "w") as fh:
+        fh.write(texto.replace("<mujoco", "<!-- GENERADO por tareas/piano/sim/construir_escena.py --de-pie: no editar a mano -->\n<mujoco", 1))
+    m = mujoco.MjModel.from_xml_path(xml)       # comprobación
+    if not MANOS.es_rh56(m):
+        raise SystemExit("la escena de pie no lleva las RH56DFTP")
+    return xml
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--de-pie", action="store_true",
+                    help="solo la escena de de_pie.py: robot de pie en el suelo con las RH56DFTP (sim/escenas/de_pie.xml)")
     ap.add_argument("--z-teclas", type=float, help="altura de las blancas en el marco del torso")
     ap.add_argument("--x-frente", type=float, help="canto delantero de las blancas (marco del torso)")
     ap.add_argument("--salida", default="piano")
@@ -373,14 +426,19 @@ def main():
                     help="mano montada distinta del modelo (izq|der, mm, mm, mm, grados en el eje del antebrazo)")
     ap.add_argument("--silla", type=float, nargs=3, metavar=("CADERA", "RODILLA", "PIES_ARRIBA"),
                     help="otra silla: ángulos de cadera y rodilla (rad) y pies sobre el suelo (m); el banco va solo")
+    ap.add_argument("--braceras", type=float, nargs=5, metavar=("Z", "Y", "X0", "X1", "ANCHO"),
+                    help="braceras de la silla (marco del torso, m): z de apoyo, y del centro, x de atrás y de delante, ancho")
     a = ap.parse_args()
+    if a.de_pie:
+        print(construir_de_pie())
+        return
     cfg = CF.leer()
     if a.z_teclas is not None:
         cfg["teclado"]["z_teclas"] = a.z_teclas
     if a.x_frente is not None:
         cfg["teclado"]["x_frente"] = a.x_frente
     errores = {x[0]: tuple(float(v) for v in x[1:]) for x in a.error_mano}
-    xml, info = construir(cfg, a.salida, a.desplazar, errores, a.silla)
+    xml, info = construir(cfg, a.salida, a.desplazar, errores, a.silla, a.braceras)
     print(f"{xml}\n  pelvis sentado {info['z_pelvis_nominal']:.3f} m, teclas a {info['z_teclas_mundo']:.3f} m del suelo, "
           f"muelle {info['rigidez']:.3f} N·m/rad con precarga {info['precarga']:.3f} rad, "
           f"banco a {info['sentado']['banco']['alto']:.3f} m")

@@ -1,0 +1,537 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-noshorthands]{babel}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tcolorbox}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black}
+\decimalpoint
+
+\newtcolorbox{caja}[1]{colback=blue!3,colframe=blue!45!black,title={#1},fonttitle=\bfseries}
+\newcommand{\T}{^{\!\top}}
+\graphicspath{{figuras/ver_piano/}{figuras/mano_al_teclado/}}
+
+\title{Ver el piano y llevar la mano al teclado con el H1-2\\[2pt]
+\large Profundidad estéreo IR, RANSAC, patrón de las negras, IK amortiguada, mínima sacudida y holgura con MuJoCo}
+\author{Código: \texttt{tareas/piano/ver\_piano.py}, \texttt{pianista/vision.py}, \texttt{mano\_al\_teclado.py}}
+\date{2 de diciembre de 2026}
+
+\begin{document}
+\maketitle
+
+\section*{Resumen}
+Con el robot sentado y la espalda recta, la cámara D435 de la cabeza encuentra el teclado y da su pose en el
+marco del torso: \textbf{distancia} (canto delantero de las teclas blancas), \textbf{altura}, \textbf{giro},
+\textbf{inclinación} y \textbf{qué tecla es cuál} (dónde está el Do4). Con eso le dice al operador cómo mover el
+piano hasta dejarlo donde el robot puede tocar. El nodo no mueve nada: con \texttt{--solo-camara} solo lee la IMU y
+la cámara y puede correr a la vez que \texttt{espalda\_recta.py}.
+
+\begin{caja}{Resultado en el robot real (2 de diciembre de 2026)}
+Yamaha de 61 teclas sobre un parante en X. Tres vistas seguidas: canto a \textbf{48.6--48.7\,cm} del torso, teclas a
+\textbf{+9.4--9.5\,cm} sobre la pelvis, inclinación 1.9--3.0$^\circ$ y confianza de la octava 0.46--0.59. Las tres
+vistas coinciden en milímetros, y el contorno detectado calza con las 61 teclas (figura~\ref{fig:final}). En el simulador,
+el error contra la verdad es menor de 3\,mm y 0.35$^\circ$.
+\end{caja}
+
+\begin{caja}{Mano al teclado en el simulador (1 de diciembre de 2026)}
+Partiendo de los brazos \textbf{leídos del robot real} (apoyados en las braceras de su silla), con el teclado donde lo vio
+la cámara del robot, la mano derecha despega, pasa al reposo y baja a 25, 15 y 5\,cm sobre sus teclas, y vuelve.
+Holgura mínima en todo el movimiento: \textbf{5.2\,cm con el teclado (0 contactos)}, 4.2\,cm con la bracera y 12.3\,cm con
+las piernas (sección~\ref{sec:mano}).
+\end{caja}
+
+\tableofcontents
+\bigskip
+
+%=====================================================================================
+\section{El sensor: por qué profundidad + IR y no RGB}
+La D435 tiene tres cámaras: color (RGB) y dos infrarrojas (IR1, IR2) separadas una base $b=50$\,mm. La
+\textbf{profundidad nativa} se calcula por estéreo entre IR1 e IR2 y queda en el marco y con la $K$ de IR1. Con
+disparidad $d$ (píxeles) y focal $f$ (píxeles):
+\begin{equation}
+Z=\frac{f\,b}{d},\qquad \sigma_Z\approx\frac{Z^2}{f\,b}\,\sigma_d .
+\end{equation}
+A $640\times480$ es $f\approx385$\,px. Con $\sigma_d\approx0.08$\,px, a $Z=0.7$\,m queda $\sigma_Z\approx2$\,mm. El
+proyector (emisor) pinta puntos IR que dan textura a superficies lisas como las teclas blancas.
+
+\begin{itemize}
+  \item \textbf{No RGB:} el campo del color es más estrecho (unos $69^\circ\times42^\circ$, frente a $87^\circ\times58^\circ$ de la
+  profundidad) y no ve las 61 teclas desde la cabeza. Además, el color depende de la luz y no da geometría.
+  \item \textbf{Profundidad:} el teclado se reconoce por su \emph{forma} (un plano con las negras 12\,mm más altas), que no
+  depende de la luz.
+  \item \textbf{IR1:} solo para dibujar el resultado; está en el mismo marco que la profundidad.
+\end{itemize}
+
+El \textbf{simulador} (MuJoCo) renderiza lo mismo: la profundidad y la IR1 de la D435 con la misma $K$, en la pose de la
+calibración. El robot lo lee con \texttt{pyrealsense2}. Se toman $N=10$ fotogramas y se fusionan con la mediana por
+píxel, lo que quita ruido y huecos:
+\begin{equation}
+Z(u,v)=\operatorname{mediana}_{i=1..N}\,Z_i(u,v)\quad(\text{solo los }Z_i>0).
+\end{equation}
+
+%=====================================================================================
+\section{Marcos y transformaciones}
+\begin{itemize}
+  \item \textbf{Torso} $\{S\}$ (\texttt{torso\_link}): $x$ hacia delante, $y$ a la izquierda, $z$ arriba.
+  \item \textbf{Cámara} $\{C\}$ (IR1): $z$ hacia delante de la lente. Su pose $T_{SC}=(R_{SC},\bm t_{SC})$ sale de la
+  calibración cámara-torso de manipulación (ArUco en las manos, 11 de noviembre de 2026).
+  \item \textbf{Teclado nominal} $\{K\}$: el de la config, en el que se planifica. El canto está en $x_f=0.45$\,m y las teclas en
+  $z_t=0.08$\,m. Las teclas tienen $L=0.15$\,m de largo y paso $p=23.5$\,mm; el Do4 nominal está en $y_{\mathrm{Do4}}=+10.58$\,cm.
+  \item \textbf{Nivelado} $\{N\}$: el torso sin su cabeceo ni su alabeo (sección~\ref{sec:nivel}).
+\end{itemize}
+
+\paragraph{Nube de puntos.} Cada píxel $(u,v)$ con profundidad $Z$ se retroproyecta y se pasa al torso:
+\begin{equation}
+\bm p_C=Z\,K^{-1}\begin{bmatrix}u\\v\\1\end{bmatrix}=\begin{bmatrix}(u-c_x)Z/f_x\\(v-c_y)Z/f_y\\Z\end{bmatrix},\qquad
+\bm p_S=R_{SC}\,\bm p_C+\bm t_{SC}.
+\end{equation}
+Solo se usan puntos con $0.2<Z<1.6$\,m.
+
+%=====================================================================================
+\section{Localizar el teclado (\texttt{pianista/vision.py})}\label{sec:ver}
+\subsection{Ventana de búsqueda}
+Se guardan los puntos cerca del teclado nominal:
+\begin{equation}
+x_f-0.15<x<x_f+L+0.15,\qquad y_{\min}-0.25<y<y_{\max}+0.25,\qquad |z-z_t|<0.10 .
+\end{equation}
+Si quedan menos de 2000 puntos, la cámara \emph{no ve} el teclado.
+
+\subsection{Plano de las teclas blancas (RANSAC)}
+Se eligen al azar tres puntos $\bm a,\bm b,\bm c$:
+\begin{equation}
+\bm n=\frac{(\bm b-\bm a)\times(\bm c-\bm a)}{\lVert(\bm b-\bm a)\times(\bm c-\bm a)\rVert},\quad n_z>0,\qquad d=-\bm n\T\bm a .
+\end{equation}
+Solo valen planos casi horizontales en el torso, $n_z\ge0.995$ (inclinación $\le5.7^\circ$). Los \emph{inliers} son los
+puntos con $|\bm n\T\bm p+d|<3$\,mm, y gana el plano con más inliers (300 intentos). Si una fracción $w$ de los puntos son
+teclas, la probabilidad de no acertar nunca es $(1-w^3)^{300}$; con $w=0.3$ es $3\times10^{-4}$.
+
+\paragraph{Refinado (mínimos cuadrados).} Con los inliers $\{\bm q_i\}$ y su centro $\bar{\bm q}$, la normal es el vector
+propio de \emph{menor} valor propio de la covarianza:
+\begin{equation}
+C=\tfrac1M\sum_i(\bm q_i-\bar{\bm q})(\bm q_i-\bar{\bm q})\T,\qquad \bm n=\bm v_{\min}(C),\qquad d=-\bm n\T\bar{\bm q} .
+\end{equation}
+Esto se repite dos veces. La \textbf{inclinación} de las teclas es $\arccos n_z$.
+
+\subsection{Canto delantero y giro}
+Las blancas se cortan en franjas de 1\,cm a lo largo de $y$. En cada franja con al menos 15 puntos, el canto es el
+\emph{percentil 1} de $x$ (el punto más cercano al robot, robusto a puntos sueltos): $(y_j,x_j)$. Hacen falta al menos 20 franjas.
+Se ajusta una recta robusta (RANSAC, tolerancia 2\,mm, y después mínimos cuadrados con los inliers):
+\begin{equation}
+x=a+b\,y,\qquad \psi=\operatorname{atan2}(-b,\,1)\quad(\text{giro o guiñada del teclado}).
+\end{equation}
+El residuo $\operatorname{std}(x_j-a-b\,y_j)$ mide lo recto que se ve el canto: es de 1\,mm en el robot.
+
+\subsection{Marco medido (sin el lateral)}
+\begin{equation}
+\bm e_z=\bm n,\qquad \bm e_y=\frac{R_z(\psi)\hat{\bm y}-(R_z(\psi)\hat{\bm y}\cdot\bm e_z)\bm e_z}{\lVert\cdot\rVert},\qquad
+\bm e_x=\bm e_y\times\bm e_z,\qquad R=[\bm e_x\;\bm e_y\;\bm e_z].
+\end{equation}
+El punto del canto a la altura lateral del Do4 nominal, sobre el plano, es
+\begin{equation}
+\bm p_0=\big(a+b\,y_{\mathrm{Do4}},\;y_{\mathrm{Do4}},\;z_0\big),\qquad
+z_0=-\frac{n_x p_{0x}+n_y p_{0y}+d}{n_z},
+\end{equation}
+y cada punto en coordenadas del teclado medido es $\bm Q=R\T(\bm p-\bm p_0)$.
+
+\subsection{Qué tecla es cuál: correlación con el patrón de las negras}
+Las negras sobresalen $h=12$\,mm. En la franja del fondo, donde están las negras
+($L-L_n+1\,\mathrm{cm}<Q_x<L-1\,\mathrm{cm}$, con $L_n=9.5$\,cm), se clasifica cada punto así:
+\begin{equation}
+\text{negro: }6<Q_z<20\,\mathrm{mm},\qquad \text{blanco: }|Q_z|<3\,\mathrm{mm}.
+\end{equation}
+Con histogramas de 1\,mm a lo largo de $y$ se forma la fracción negra observada
+\begin{equation}
+o(y)=\frac{N_{\mathrm{negro}}(y)}{N_{\mathrm{negro}}(y)+N_{\mathrm{blanco}}(y)}\in[0,1],
+\end{equation}
+que no está definida donde no se ve nada ni fuera de las blancas vistas (así el mueble no cuenta). El modelo del teclado
+desplazado $\delta$ es
+\begin{equation}
+m_\delta(y)=\begin{cases}+1 & \text{sobre una de las 25 negras (ancho 13.7\,mm)}\\-1&\text{blanca dentro del teclado}\\0&\text{fuera}\end{cases}
+\end{equation}
+y su puntuación es
+\begin{equation}
+S(\delta)=\sum_{y\,\text{visto},\,m_\delta(y)\ne0}\big(o(y)-\tfrac12\big)\,m_\delta(y),\qquad |\delta|\le20\,\mathrm{cm}.
+\end{equation}
+El máximo $\delta^\ast$ se afina con una parábola entre los tres puntos vecinos ($y_1,y_2,y_3$, paso $h_\delta=1$\,mm):
+\begin{equation}
+\delta^\ast\leftarrow\delta^\ast+\frac{h_\delta}{2}\,\frac{y_1-y_3}{y_1-2y_2+y_3}.
+\end{equation}
+\textbf{Confianza:} cuánto gana el mejor pico al segundo mejor, separado más de 2\,cm:
+$c=(S_1-S_2)/|S_1|$. Se exige $c\ge0.05$.
+
+\paragraph{La ambigüedad de la octava y los extremos.} El patrón 2--3 de las negras se repite cada octava,
+$7p=16.45$\,cm. Dentro de $\pm20$\,cm caben dos o tres octavas, y a veces ganaba la de al lado (en el robot, una
+vista salió corrida exactamente 17\,cm). Las dos puntas del teclado lo deshacen. Sean $b_0,b_1$ los extremos laterales
+de las blancas vistas (percentiles 0.2 y 99.8) y $W=y_{\max}-y_{\min}=36p$ el ancho de las 36 blancas. Si se ven las dos
+puntas, $|(b_1-b_0)-W|<3$\,cm, el centro visto fija la octava:
+\begin{equation}
+\delta_{\mathrm{ext}}=\tfrac12(b_0+b_1)-\tfrac12(y_{\min}+y_{\max}),\qquad
+S(\delta)=-\infty\ \text{ si }\ |\delta-\delta_{\mathrm{ext}}|>4\,\mathrm{cm}.
+\end{equation}
+Como 4\,cm es menos de media octava, queda una sola octava. Con esto, la confianza en el robot pasó de 0.10--0.23 a 0.46--0.90.
+
+\subsection{Resultado: el marco del teclado}
+\begin{equation}
+\bm c_{\mathrm{Do4}}=\bm p_0+R\begin{bmatrix}0\\\delta^\ast\\0\end{bmatrix},\qquad R_k=R,\qquad
+\bm t_k=\bm c_{\mathrm{Do4}}-R_k\,\bm c_{\mathrm{nom}},\qquad \bm c_{\mathrm{nom}}=(x_f,\,y_{\mathrm{Do4}},\,z_t).
+\end{equation}
+Un punto del teclado nominal $\bm p_K$ está en el torso en $\bm p_S=R_k\bm p_K+\bm t_k$. Este es el \texttt{marco} con el que planifica el
+pianista.
+
+%=====================================================================================
+\section{Lo que añade \texttt{ver\_piano.py}}
+\subsection{Buscar el teclado si no está donde dice la config}
+La ventana del localizador es de $\pm10$\,cm en altura alrededor de lo nominal. El piano real puede estar en otro
+sitio, así que se prueba primero con la config y, si falla o la confianza es baja, en una rejilla:
+\begin{equation}
+x_f\in\{0.40,\,0.50,\,0.60\},\qquad z_t\in\{-0.15,-0.10,\dots,0.25\}\ \mathrm{m},\qquad
+\text{nota}=N_{\mathrm{blancas}}\cdot\min\!\big(1,\;c+0.5\big).
+\end{equation}
+
+\subsection{Segundo paso: solo la franja de las teclas}
+\label{sec:panel}
+\begin{figure}[h]
+\centering\includegraphics[width=0.95\linewidth]{perfil.pdf}
+\caption{Perfil del teclado real visto por la D435 (robot, 2 de diciembre). El panel de botones y parlantes es una rampa
+de ${\sim}12^\circ$, más grande que las teclas. Con el teclado 13\,cm más lejos que lo nominal, la ventana fija metía parte del
+panel y RANSAC daba un plano mezclado de $5.6^\circ$ (el máximo permitido). El segundo paso, con solo la franja de las
+teclas, da $1.5^\circ$.}
+\label{fig:perfil}
+\end{figure}
+
+La ventana llega hasta $x_f+L+15$\,cm, y detrás de las teclas está el \textbf{panel}. Si el teclado no está en lo
+nominal, el panel entra en la ventana y el plano sale mezclado (figura~\ref{fig:perfil}). Por eso, con la primera
+estimación $\hat x_f$ se borra de la profundidad todo lo que cae fuera de la franja de las teclas y se vuelve a localizar
+(dos pasadas), centrando la ventana en lo medido:
+\begin{equation}
+Z(u,v)\leftarrow0\quad\text{si}\quad x_S(u,v)\notin\big[\hat x_f-3\,\mathrm{cm},\;\hat x_f+L-0.5\,\mathrm{cm}\big].
+\end{equation}
+Al final, el marco se expresa respecto del nominal de la config (no del de la búsqueda):
+$\bm t_k=\bm c_{\mathrm{Do4}}-R_k\bm c_{\mathrm{nom}}$.
+
+\subsection{Nivelar con la IMU}
+\label{sec:nivel}
+La cámara va en el torso. Si el torso no está exactamente derecho (con el arnés, o $-2^\circ$ con el control), el teclado
+se ve inclinado y más alto o más bajo de lo que está. Con el alabeo $\phi$ y el cabeceo $\theta$ de la IMU (convención
+ZYX, sin la guiñada), todo se pasa a un marco nivelado con el mismo origen y rumbo:
+\begin{equation}
+R_N=R_y(\theta)\,R_x(\phi),\qquad \bm p_N=R_N\,\bm p_S,\qquad R_{k,N}=R_N R_k,\qquad \bm c_N=R_N\,\bm c_{\mathrm{Do4}} .
+\end{equation}
+\begin{equation}
+\text{inclinación}=\arccos\big|(R_{k,N})_{zz}\big|,\qquad \text{giro}=\operatorname{atan2}\big((R_{k,N})_{yx},(R_{k,N})_{xx}\big).
+\end{equation}
+En el sim, con el torso a $+3.3^\circ$, la inclinación medida pasó de $3.3^\circ$ a $0.1^\circ$ y la altura dejó de tener
+un error falso de 4\,cm. Tocando, el control deja el torso derecho, así que el marco nivelado es el de tocar.
+
+\subsection{Qué decirle al operador}
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+Medida (marco nivelado) & Bien si & Si no \\
+\midrule
+Canto delantero $x_f$ & $0.45\le x_f\le0.56$\,m (ideal 0.50) & ACERCA / ALEJA $|x_f-0.50|$ \\
+Altura $z_t$ & $|z_t-0.08|\le3$\,cm & SUBE / BAJA el parante \\
+Lateral $\Delta y=y_{\mathrm{Do4}}^{\mathrm{med}}-y_{\mathrm{Do4}}^{\mathrm{nom}}$ & $|\Delta y|\le2$\,cm & CORRE a izquierda / derecha \\
+Giro $\psi$ & $|\psi|\le3^\circ$ & GIRA el teclado \\
+Inclinación & $\le3^\circ$ & NIVELA el parante \\
+Confianza $c$ & $\ge0.05$ & que se vea el teclado entero \\
+\bottomrule
+\end{tabular}
+\end{center}
+El rango de distancia sale del barrido de \texttt{herramientas/distancia\_teclado.py}: dentro de él, cada mano alcanza sus teclas
+sin topes ni choques (ver \emph{Calibración de brazos y manos}).
+
+\subsection{Dibujar lo detectado}
+Las cuatro esquinas de las blancas del teclado nominal y el Do4 se llevan al torso y se proyectan en la IR1:
+\begin{equation}
+\bm p_S=R_k\bm p_K+\bm t_k,\qquad \bm p_C=R_{SC}\T(\bm p_S-\bm t_{SC}),\qquad
+\begin{bmatrix}u\\v\\1\end{bmatrix}=\frac{1}{p_{Cz}}K\,\bm p_C .
+\end{equation}
+Si el contorno verde calza con las teclas y el punto rojo con el Do4, la localización está bien. Esta comprobación no
+depende de la calibración cámara-torso, porque la proyección usa la misma $T_{SC}$ que la localización.
+
+%=====================================================================================
+\section{Fases y uso}
+\begin{center}
+\begin{tabular}{p{2.4cm}p{6.0cm}p{6.0cm}}
+\toprule
+Fase & Operador & Robot \\
+\midrule
+0 Solo cámara & Deja corriendo \texttt{espalda\_recta.py} (o el robot derecho en el arnés) & Lee la IMU y comprueba quién publica \texttt{rt/lowcmd} \\
+4 Ver el piano & Nada encima del teclado & Localiza y dice qué mover; guarda \texttt{vista\_N.png/.npz} \\
+ & Enter = volver a mirar; \texttt{FIN} = terminar & \\
+\bottomrule
+\end{tabular}
+\end{center}
+Sin \texttt{--solo-camara}, antes van las fases 0--3 de \texttt{espalda\_recta.py} y al final el cierre (arnés tenso, amortiguar).
+\begin{verbatim}
+# a la vez que espalda_recta:
+./scripts/ver_piano.sh robot --iface eth0 --solo-camara
+# con su propio control de la espalda:
+./scripts/ver_piano.sh robot --iface eth0 --ganancia 0.5
+./scripts/ver_piano.sh sim --auto --escena sim/escenas/piano_desp.xml
+\end{verbatim}
+La D435 a veces no da la primera imagen al abrirla. Por eso se descartan 15 fotogramas para que se asiente la exposición y,
+si no responde, se reabre (hasta 3 veces).
+
+%=====================================================================================
+\section{Resultados}
+\subsection{Simulador (error contra la verdad)}
+\begin{center}\small
+\begin{tabular}{lcccc}
+\toprule
+Escena & Teclado movido & Error $x,\,y,\,z$ (mm) & Error de giro & Confianza \\
+\midrule
+\texttt{piano} & ninguno & $+0.2,\,-2.6,\,+2.9$ & $-0.34^\circ$ & 0.77 \\
+\texttt{piano\_desp} & $3,\,-5,\,1.5$\,cm; $4^\circ$ & $-0.1,\,-2.8,\,+2.9$ & $-0.32^\circ$ & 0.78 \\
+\texttt{piano\_desp2} & más pequeño & $0.0,\,-2.8,\,+2.9$ & $-0.31^\circ$ & 0.77 \\
+\bottomrule
+\end{tabular}
+\end{center}
+En \texttt{piano\_desp} dijo: \emph{corre el teclado 4\,cm a la izquierda y gíralo 5$^\circ$}. Este es el teclado desplazado más el
+desvío de la cámara que esa escena simula.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.48\linewidth]{sim_desp.png}\hfill
+\includegraphics[width=0.48\linewidth]{robot_final.png}
+\caption{Izquierda: simulador, teclado desplazado y girado. Derecha: robot real, vista final, con los valores ya nivelados con la IMU. En verde, el contorno de las
+61 teclas detectadas; en rojo, el Do4.}
+\label{fig:final}
+\end{figure}
+
+\subsection{Robot real}
+\begin{center}\small
+\begin{tabular}{lccccc}
+\toprule
+Vista & Canto (cm) & Altura (cm) & Giro & Inclinación & Confianza \\
+\midrule
+Primera vista, antes del arreglo (panel) & 55.7 & +9.0 & $+2.7^\circ$ & 8.0$^\circ$ (falsa) & 0.23 \\
+Otra vista, antes del arreglo & 57.2 & +9.1 & $-1.3^\circ$ & 7.8$^\circ$ (falsa) & 0.10, octava mal \\
+Primera vista, con el arreglo & 54.4 & +9.3 & $+6.0^\circ$ & 2.1$^\circ$ & 0.74 \\
+\midrule
+Final, vista 1 & 48.7 & +9.5 & $+3.7^\circ$ & 1.9$^\circ$ & 0.59 \\
+Final, vista 2 & 48.6 & +9.4 & $+2.7^\circ$ & 3.0$^\circ$ & 0.46 \\
+Final, vista 3 & 48.6 & +9.4 & $+3.7^\circ$ & 1.9$^\circ$ & 0.47 \\
+\bottomrule
+\end{tabular}
+\end{center}
+En la posición final, la distancia y la altura ya están en rango. Faltan correr el teclado unos 3\,cm hacia la derecha
+del robot y girarlo unos 3--4$^\circ$.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.48\linewidth]{robot_antes.png}\hfill
+\includegraphics[width=0.48\linewidth]{robot_despues.png}
+\caption{La misma imagen del robot (primera vista de la segunda sesión) antes y después del arreglo. Izquierda: el plano
+mezcla las teclas con el panel (8$^\circ$ de inclinación falsa) y el contorno queda corrido hacia delante y abajo. Derecha:
+procesada de nuevo con el código final (franja de las teclas, extremos y nivelación con la IMU); el contorno cae sobre las
+61 teclas.}
+\end{figure}
+
+%=====================================================================================
+\section{Llevar la mano al teclado sin tocarlo (\texttt{mano\_al\_teclado.py})}\label{sec:mano}
+Con la espalda recta y el teclado localizado, una mano va a 5\,cm sobre sus primeras teclas y vuelve. Todo sale por
+\texttt{rt/lowcmd}: el control del cuerpo (\texttt{cuerpo\_sentado}) es el único que publica, y los brazos se le mandan
+como consignas. Por ahora solo en el simulador.
+
+\subsection{Fases}
+\begin{center}\small
+\begin{tabular}{rll}
+\toprule
+Fase & Qué hace & Mueve \\
+\midrule
+0--3 & las de \texttt{espalda\_recta.py}: comprobar, subir arnés, control de la espalda, aflojar & cadera \\
+4 & \textbf{leer los brazos} ($\bm q$ de \texttt{rt/lowstate}, palma) y los puntos de despegue (IK) & no \\
+5 & ver el piano (sección~\ref{sec:ver}) & no \\
+6 & \textbf{planificar}: poses de la mano por IK y holgura en toda la ruta & no \\
+7 & brazos al reposo: medido $\to$ despegue 1 $\to$ despegue 2 $\to$ reposo (y comprobar) & 2 brazos \\
+8 & mano a 25\,cm y a 15\,cm sobre sus teclas & un brazo \\
+9 & mano a 5\,cm; se mide la holgura & un brazo \\
+10 & retirar: 5 $\to$ 15 $\to$ 25\,cm $\to$ reposo $\to$ brazos abajo; cierre (arnés tenso) & brazos \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{La pose inicial es la del robot real}
+En el robot real los antebrazos descansan en las \textbf{braceras} de la silla, no cuelgan. Se leyeron las 14 juntas de
+los brazos con el robot sentado (\texttt{datos/brazos\_reales/20261202\_braceras.json}) y el simulador arranca de ahí:
+\[
+\bm q_{\mathrm{izq}}^{0}=[\,8.7,\;2.2,\;10.8,\;-5.7,\;73.1,\;11.1,\;-46.0\,]^\circ,\qquad
+\bm q_{\mathrm{der}}^{0}=[\,3.0,\;-5.1,\;-13.7,\;-0.1,\;-77.0,\;-14.2,\;44.2\,]^\circ .
+\]
+La posición de un punto de la mano con desplazamiento $\bm o$ en el marco de la muñeca sale de la cinemática directa
+del brazo (7 juntas, marco del torso):
+\begin{equation}
+\bm T_7(\bm q)=\prod_{i=1}^{7}\bm T_{i-1,i}(q_i),\qquad
+\bm p(\bm q)=\bm R_7(\bm q)\,\bm o+\bm t_7(\bm q).
+\end{equation}
+
+\paragraph{Braceras en la escena.} No hay medidas de la silla todavía. Se estimaron con la cinemática de los antebrazos
+apoyados: una caja por lado con la cara de apoyo a $z=+1.5$\,cm del torso, centrada en $y=\pm28.5$\,cm, de
+$x=-12$ a $+20$\,cm y 6\,cm de ancho
+(\texttt{construir\_escena.py --braceras 0.015 0.285 -0.12 0.20 0.06}). El teclado se puso donde lo midió la cámara del
+robot (\texttt{--desplazar 0.037 0.034 0.014 3.7}).
+
+\subsection{Despegar los brazos de las braceras}
+Desde la palma medida $\bm p_0$, dos puntos de paso en el torso (atrás, lado, arriba):
+\begin{equation}
+\bm p_1=\bm p_0+(0,\,0,\,0.10)\,\mathrm{m},\qquad \bm p_2=\bm p_0+(-0.08,\,0,\,0.15)\,\mathrm{m},
+\end{equation}
+resueltos por IK solo de posición (la orientación de la mano queda libre), sembrando cada uno con el anterior. Después
+se va al reposo delante del pecho. Por qué así:
+\begin{center}\small
+\begin{tabular}{p{5.2cm}p{8.8cm}}
+\toprule
+Ruta probada & Resultado en el simulador \\
+\midrule
+Doblar solo el codo & los dedos barren en arco y pasan a \textbf{0.6\,cm} del teclado \\
+Subir 12\,cm y retirar de una vez & el meñique pasa a \textbf{1.7\,cm} de la bracera (lo detecta el plan) \\
+Subir 15\,cm y retirar de una vez & el pulgar izquierdo se traba contra la cadera y el codo no sigue \\
+\textbf{Primero subir 10\,cm, luego subir 15 y retirar 8} & sin trabas; 3.9\,cm de la bracera \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Cinemática inversa: mínimos cuadrados amortiguados}
+Para un objetivo $(\bm p^\ast,\bm R^\ast)$ el error es
+\begin{equation}
+\bm e=\begin{bmatrix}\bm p^\ast-\bm p(\bm q)\\ \log\!\big(\bm R^\ast\bm R_7(\bm q)\T\big)^\vee\end{bmatrix},\qquad
+\bm W=\mathrm{diag}(1,1,1,w,w,w),\; w=0.3
+\end{equation}
+($w=0$ si solo importa la posición). Cada iteración:
+\begin{equation}
+\Delta\bm q=\bm J_W\T\big(\bm J_W\bm J_W\T+\lambda^2\bm I_6\big)^{-1}\bm W\bm e,\qquad \bm J_W=\bm W\bm J(\bm q),\quad\lambda=0.02,
+\end{equation}
+\begin{equation}
+\Delta\bm q\leftarrow\Delta\bm q\,\min\!\Big(1,\frac{0.25}{\|\Delta\bm q\|}\Big),\qquad
+\bm q\leftarrow\mathrm{clip}\big(\bm q+\Delta\bm q,\;\bm q_{\min},\;\bm q_{\max}\big).
+\end{equation}
+Termina con $\|\bm e_p\|<1$\,mm y $\|\bm e_o\|<1^\circ$, o si el coste $\|\bm e_p\|+0.01\|\bm e_o\|_{(^\circ)}$ no mejora un 1\,\%
+en 12 iteraciones (fuera de alcance o contra un límite). El amortiguamiento $\lambda$ evita pasos enormes cerca de
+singularidades (codo estirado).
+
+\subsection{Dónde va la mano}
+La mano va sobre su primera posición $p$ de la canción (en teclas blancas). Con $\bm c(s)$ el punto de toque de la
+tecla $s$ en el marco del teclado (sección~\ref{sec:ver}), la referencia es el punto medio de las yemas 1 y 2 sobre el
+punto medio de sus teclas:
+\begin{equation}
+\bm m=\tfrac12\big(\bm c(p+1)+\bm c(p+2)\big)+f\,\bm e_z+\bm d_{xz},\qquad
+\bm p^\ast_{\mathrm{torso}}(h)=\bm R_k\big(\bm m+h\,\bm e_z\big)+\bm t_k ,
+\end{equation}
+con $f$ la altura de flotar de la config, $\bm d_{xz}$ la corrección de fondo y altura de las yemas de la RH56, y
+$(\bm R_k,\bm t_k)$ el marco del teclado medido por la cámara. La orientación es la de la muñeca ``palma abajo'' con
+elevación y azimut de la config, girada con el teclado: $\bm R^\ast=\bm R_k\bm R_{\mathrm{agarre}}$. Se resuelve para
+$h=25,\,15,\,5$\,cm. Luego se corre la mano de lado para centrar el peor dedo (minimax):
+\begin{equation}
+\delta_y=\tfrac12\big(\max_j e_j+\min_j e_j\big),\qquad \bm m\leftarrow\bm m-\delta_y\,\bm e_y ,
+\end{equation}
+donde $e_j$ es el error lateral de la yema $j$ respecto del centro de su tecla.
+
+\subsection{Trayectoria en juntas: mínima sacudida}
+Entre dos poses $\bm q_a\to\bm q_b$ en un tiempo $T$:
+\begin{equation}
+\bm q(t)=\bm q_a+(\bm q_b-\bm q_a)\,s(\tau),\qquad s(\tau)=10\tau^3-15\tau^4+6\tau^5,\quad \tau=t/T\in[0,1].
+\end{equation}
+$s$ minimiza $\int_0^1\dddot s^{\,2}d\tau$ con $s(0)=0$, $s(1)=1$ y velocidad y aceleración nulas en los extremos, así que el brazo
+arranca y frena sin golpes. La velocidad máxima está en $\tau=\tfrac12$: $\dot{\bm q}_{\max}=\tfrac{15}{8}(\bm q_b-\bm q_a)/T$.
+Tramos: $T_{\mathrm{tramo}}$ de la config para los brazos, $T=1.5$\,s para 15$\to$5\,cm.
+
+\paragraph{Por qué el punto de paso a 25\,cm.} El PD de las juntas va detrás de la consigna, y con la gravedad la mano real
+queda \emph{por debajo} de la planificada. Yendo directo del reposo a 15\,cm, la mano pasó a 2.7\,cm del teclado. Con el paso
+intermedio a 25\,cm, la bajada final es casi vertical y ese retraso no la acerca al borde del teclado.
+
+\subsection{Holgura con MuJoCo}
+La holgura de la categoría $c$ (teclado: mueble y teclas; bracera; piernas: cadera y rodilla) es la distancia mínima
+entre cualquier pieza del brazo o la mano y cualquier geometría de $c$:
+\begin{equation}
+h_c(\bm q)=\min_{a\in\mathcal B,\;b\in\mathcal O_c} d(a,b;\bm q).
+\end{equation}
+Se pone la pose (pelvis y 27 juntas) en el modelo, se da a las piezas del brazo un margen de detección de 20\,cm y
+\texttt{mj\_collision} devuelve los pares cercanos con su distancia con signo (negativa si penetran).
+
+\paragraph{Antes de mover (fase 6).} Cada tramo se muestrea en 25 poses, $\bm q_i=\bm q_a+(\bm q_b-\bm q_a)\,i/24$, y se exige
+\begin{equation}
+\min_i h_c(\bm q_i)\ \ge\ 2\,\mathrm{cm}\quad\forall c\ \text{activa}.
+\end{equation}
+En el primer tramo (medido $\to$ despegue 1) solo cuenta el teclado: al empezar, el brazo está apoyado y su distancia a
+la bracera es 0.
+
+\paragraph{Durante el movimiento.} Un vigilante a 20\,Hz mide $h_{\mathrm{teclado}}$ con el estado real del simulador.
+Si baja de 1\,cm, o hay un contacto real brazo--teclado, la fase se para. Bracera y piernas se registran solo con los
+brazos ARRIBA. Al llegar al reposo se comprueba además que $\|\bm q-\bm q_{\mathrm{rep}}\|_\infty<0.1$\,rad en menos de 3\,s.
+Si no, el brazo quedó trabado y se para.
+
+\subsection{Resultado en el simulador}
+Mano derecha, escena \texttt{piano\_braceras}, cámara: canto a 49.1\,cm, teclas a +10.4\,cm, giro $2.9^\circ$.
+\begin{center}\small
+\begin{tabular}{lccc}
+\toprule
+Tramo (plan, 25 muestras) & teclado & bracera & piernas \\
+\midrule
+brazos: medido $\to$ despegue 1 & 11.0 & -- & -- \\
+brazos: despegue 1 $\to$ 2 & 11.0 & 3.9 & 10.5 \\
+brazos: despegue 2 $\to$ reposo & 9.1 & 4.9 & 15.4 \\
+mano: reposo $\to$ 25\,cm & 8.9 & 4.3 & 16.7 \\
+mano: 25 $\to$ 15\,cm & 9.3 & 6.3 & 16.7 \\
+mano: 15 $\to$ 5\,cm & \textbf{5.2} & 6.3 & 16.6 \\
+\midrule
+\textbf{Medido por el vigilante (todo el movimiento)} & \textbf{5.2} & \textbf{4.2} & \textbf{12.3} \\
+\bottomrule
+\end{tabular}\\[2pt]
+{\footnotesize holgura mínima en cm; 0 contactos con el teclado; brazos en el reposo con error máximo $3.6^\circ$.}
+\end{center}
+Con la mano izquierda: teclado 4.3\,cm, bracera 4.7\,cm, piernas 12.3\,cm, 0 contactos.
+
+\begin{figure}[h]
+\centering\includegraphics[width=0.9\linewidth]{holgura.pdf}
+\caption{Holgura medida por el vigilante durante la corrida del 1 de diciembre (mano derecha). Las líneas verticales marcan el
+estado de los brazos. El mínimo con el teclado, 5.2\,cm (dedo medio derecho -- tecla), es la parada a 5\,cm.}
+\end{figure}
+
+\subsection{Uso}
+\begin{verbatim}
+cd ~/Github/H1_2_Humanoid_Control/tareas/piano
+./scripts/mano_al_teclado.sh sim --visor            # Enter entre fases
+./scripts/mano_al_teclado.sh sim --visor --auto     # sin pausas
+./scripts/mano_al_teclado.sh sim --visor --mano izq
+\end{verbatim}
+
+\paragraph{Falta para el robot.} (1) Medir las braceras reales y rehacer la escena. (2) Copiar al robot el código de
+cinemática (\texttt{h1\_2\_algoritms}). (3) En el robot no hay ``verdad'' del simulador: el vigilante tiene que calcular
+$h_c$ con el modelo puesto en la pose \emph{medida} (\texttt{rt/lowstate}) y el teclado de la cámara.
+
+%=====================================================================================
+\section{Parámetros}
+\begin{center}\small
+\begin{tabular}{lll}
+\toprule
+Parámetro & Valor & Dónde \\
+\midrule
+Resolución / fps / emisor & $640\times480$ / 30 / encendido & \texttt{manip/fuentes.py} \\
+Fotogramas fusionados & 10 (mediana) & \texttt{N\_FOTOGRAMAS} \\
+Ventana & $x_f-15$ a $x_f+L+15$\,cm; $z_t\pm10$\,cm & \texttt{vision.py} \\
+RANSAC del plano & 300 intentos, 3\,mm, $n_z\ge0.995$ & \texttt{\_plano\_ransac} \\
+Canto & franjas de 1\,cm, percentil 1, recta a 2\,mm & \texttt{\_recta\_robusta} \\
+Negras & 6--20\,mm sobre el plano; búsqueda $\pm20$\,cm a 1\,mm & \texttt{LocalizadorTeclado} \\
+Extremos & ancho $\pm3$\,cm; $|\delta-\delta_{\mathrm{ext}}|\le4$\,cm & \texttt{extremos=True} \\
+Franja de las teclas & $[\hat x_f-3,\;\hat x_f+L-0.5]$\,cm, 2 pasadas & \texttt{REFINADOS} \\
+Tolerancias & 45--56\,cm, $\pm3$\,cm, $\pm2$\,cm, $3^\circ$, $3^\circ$, $c\ge0.05$ & \texttt{ver\_piano.py} \\
+\midrule
+Despegue (palma) & $+10$\,cm arriba; luego $+15$ arriba, $-8$ atrás & \texttt{SUBIDA\_PALMA} \\
+Alturas de la mano & 25 / 15 / 5\,cm & \texttt{H\_ALTA, H\_PASO, H\_ENCIMA} \\
+IK & $\lambda=0.02$, $w=0.3$, paso 0.25\,rad, 1\,mm / $1^\circ$ & \texttt{manip/cinematica.ik} \\
+Holgura plan / paro & 2\,cm / 1\,cm; margen 20\,cm; 25 muestras & \texttt{HOLGURA\_PLAN, HOLGURA\_PARO} \\
+Llegada al reposo & $\|\Delta\bm q\|_\infty<0.1$\,rad en 3\,s & \texttt{TOL\_REPOSO} \\
+Tramo 15$\to$5\,cm & 1.5\,s, mínima sacudida & \texttt{T\_TRAMO} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\end{document}
