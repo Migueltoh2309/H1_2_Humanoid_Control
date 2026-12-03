@@ -45,6 +45,8 @@ def generate_launch_description():
         DeclareLaunchArgument("ir", default_value="true"),
         DeclareLaunchArgument("hz_camara", default_value="15.0"),
         DeclareLaunchArgument("hz_lowstate", default_value="500.0"),
+        DeclareLaunchArgument("lidar", default_value="false", description="MID-360 simulado en /lidar/nube"),
+        DeclareLaunchArgument("hz_lidar", default_value="5.0"),
         DeclareLaunchArgument("contactos", default_value="true"),
     ]
     sim = Node(package="h1_2_sim2real", executable="sim", name="h1_2_sim", output="screen", parameters=[{
@@ -63,6 +65,8 @@ def generate_launch_description():
         "ir": ParameterValue(LC("ir"), value_type=bool),
         "hz_camara": ParameterValue(LC("hz_camara"), value_type=float),
         "hz_lowstate": ParameterValue(LC("hz_lowstate"), value_type=float),
+        "lidar": ParameterValue(LC("lidar"), value_type=bool),
+        "hz_lidar": ParameterValue(LC("hz_lidar"), value_type=float),
         "contactos": ParameterValue(LC("contactos"), value_type=bool),
     }])
     rsp = Node(package="robot_state_publisher", executable="robot_state_publisher", output="log",

@@ -840,8 +840,10 @@
     <child link="camera_link"/>
   </joint>
   <link name="lidar_link"></link>
+  <!-- MID-360 BOCA ABAJO e inclinado 17.2 grados: medido en el robot real (Codigos/rviz_h1_2,
+       2026-09-23). El rpy de Unitree (0 0.240 0) sacaba la nube del reves. -->
   <joint name="lidar_joint" type="fixed">
-    <origin xyz="0.04874 0 0.67980" rpy="0 0.24015730507441985 0"/>
+    <origin xyz="0.04874 0 0.67980" rpy="3.141592653589793 0.300 0"/>
     <parent link="torso_link"/>
     <child link="lidar_link"/>
   </joint>

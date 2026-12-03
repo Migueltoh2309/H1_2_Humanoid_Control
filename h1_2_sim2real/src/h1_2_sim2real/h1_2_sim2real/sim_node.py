@@ -8,6 +8,7 @@ Lo que ve el resto del mundo (igual que el robot real):
                         /camera/depth/image_raw + camera_info          32FC1 en metros, alineada al RGB
                         /camera/infra1/image_rect_raw + camera_info    IR izquierda, mono8
                         /camera/infra2/image_rect_raw + camera_info    IR derecha, mono8, P[3] = -fx*0.05
+  ROS 2 (MID-360)       /lidar/nube  PointCloud2 en lidar_link, como el PC con el robot real (lidar:=true)
   ROS 2 (solo sim)      /sim/joint_states  verdad de terreno (27 + 12 dedos), NO la del robot
                         /sim/fuente        quien manda: interno | interno+arm_sdk | lowcmd
                         /contacts, /sim/ground_truth/<cuerpo> (pelvis, pies y cuerpos sueltos)
@@ -35,6 +36,7 @@ from visualization_msgs.msg import MarkerArray
 from . import mensajes
 from .comun import J, recurso
 from .compartido import Compartido
+from .lidar import proceso_lidar
 from .procesos import proceso_camaras, proceso_dds, proceso_loco
 from .robot_simulado import RobotSimulado
 
@@ -84,6 +86,9 @@ class SimNode(Node):
         dp("camaras", True)
         dp("ir", True)
         dp("hz_camara", 15.0)
+        dp("lidar", False)            # MID-360 simulado en /lidar/nube (proceso aparte, ~0.3 nucleos)
+        dp("hz_lidar", 5.0)           # el puente UDP del robot real da 5 nubes/s al PC
+        dp("puntos_lidar", 8000)      # y hasta 8000 puntos por nube
         dp("hz_joint_states", 50.0)
         dp("contactos", True)
         dp("hz_contactos", 5.0)
@@ -143,6 +148,9 @@ class SimNode(Node):
             self.hijos.append(ctx.Process(target=proceso_camaras, name="h12_camaras", daemon=True, args=(
                 self.nombre_shm, nq, self.cerrojo, modelo, g("ir"), g("hz_camara"), IR_LINEA_BASE,
                 g("emisor_ir"))))
+        if g("lidar"):
+            self.hijos.append(ctx.Process(target=proceso_lidar, name="h12_lidar", daemon=True, args=(
+                self.nombre_shm, nq, self.cerrojo, modelo, g("hz_lidar"), g("puntos_lidar"))))
         self.hijos.append(ctx.Process(target=proceso_loco, name="h12_loco", daemon=True, args=(
             self.nombre_shm, nq, self.cerrojo, g("dominio"), g("interfaz"), g("fsm_inicial"))))
         for p in self.hijos:
@@ -177,6 +185,9 @@ class SimNode(Node):
         # el instructor desplaza o gira un objeto (reto de manipulacion, nivel 3):
         # header.frame_id = nombre del cuerpo suelto, pose en el mundo
         self.create_subscription(PoseStamped, "/sim/poner_cuerpo", self._al_poner, 10)
+        # el arnes sin el visor (pruebas automaticas, clases): las mismas teclas como texto.
+        # "7" sube 1 cm, "8" baja 1 cm, "9" engancha, "6" quita; "8x20" = 20 veces la tecla 8
+        self.create_subscription(String, "/sim/arnes", self._al_arnes, 10)
         self.create_timer(1.0 / g("hz_joint_states"), self._publicar_lento)
         self.k_con = max(1, int(round(g("hz_joint_states") / g("hz_contactos"))))
         self.n_lento = 0
@@ -205,6 +216,11 @@ class SimNode(Node):
         self.hilo = threading.Thread(target=self._fisica, daemon=True, name="fisica")
         self.hilo.start()
         log.info("H1-2 simulado listo. Agente: robot/agente_sdk.py --sim · scripts del SDK con la interfaz 'lo'")
+
+    def _al_arnes(self, msg):
+        tecla, _, veces = msg.data.strip().partition("x")
+        for _ in range(int(veces or 1)):
+            self.sim.tecla(ord(tecla[:1] or " "))
 
     def _al_tapar(self, m):
         self.sh.v["tapa"][0] = 1.0 if m.data else 0.0

@@ -160,6 +160,25 @@ Es la marcha de la política pública de Unitree, **no** necesariamente la que l
 del robot. Las constantes de la planta (factor de velocidad, ganancia y respuesta del giro) hay
 que medirlas en el robot real.
 
+## 1d. LiDAR MID-360 simulado (`lidar:=true`)
+
+```bash
+ros2 launch h1_2_sim2real sim.launch.py escena:=suelo lidar:=true        # hz_lidar:=5.0 por defecto
+```
+
+`/lidar/nube` (`sensor_msgs/PointCloud2`, campos x y z intensity float32, marco `lidar_link`):
+lo mismo que recibe el PC con el robot real (`Codigos/rviz_h1_2`: driver en el robot + puente
+UDP, 5 nubes/s, hasta 8000 puntos). Trazado de rayos (`mj_multiRay`) en un proceso aparte
+(`lidar.py`, ~57 ms por barrido de 8000 rayos, ~0.3 núcleos a 5 Hz):
+
+* montaje **medido** en el robot: `torso_link` + (0.04874, 0, 0.67980), rpy (pi, 0.300, 0),
+  boca abajo; el sensor queda a 1.69 m del suelo (1.684 medido en el robot). El `lidar_joint`
+  de `urdf/h1_2_manos.urdf` se corrigió igual (el de Unitree, rpy 0 0.24 0, saca la nube del revés);
+* campo de visión del MID-360 (360° x -7...+52° en su marco), direcciones al azar en cada barrido
+  (patrón no repetitivo), 0.1-40 m, ruido de distancia 2 cm;
+* ve los grupos de geoms 0 y 1 (mundo y mallas visuales); no ve el `torso_link` (la cabeza),
+  sí brazos, manos y piernas, como el real. De pie: ~6400 de 8000 rayos con eco, suelo a -1.00 m del torso.
+
 ## 2. Robot real (mismo puente, mismos comandos)
 
 ```bash
